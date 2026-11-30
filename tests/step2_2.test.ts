@@ -79,6 +79,40 @@ function fakeDb() {
   return { db, calls }
 }
 
+function reservationFakeDb(
+  lifecycleStatus: string,
+  currentSpend = '0.000000',
+  reservedSpend = '0.000000',
+  budget = '1.000000',
+  spendingMode = 'guarded',
+) {
+  const calls: Array<{ text: string; values?: readonly unknown[] }> = []
+  const task = {
+    id: 'task-1', agent_id: 'agent-1', plan_id: 'plan-1', description: 'Research', network: 'arc-testnet',
+    currency: 'USDC', status: lifecycleStatus === 'blocked' ? 'blocked' : 'pending', lifecycle_status: lifecycleStatus,
+    budget, estimated: '1.000000', current_spend: currentSpend, reserved_spend: reservedSpend,
+    spending_mode: spendingMode, result: null, idempotency_key: 'task-key', created_at: dates.created, updated_at: dates.updated,
+  }
+  const db = {
+    async query<T extends QueryResultRow>(text: string, values?: readonly unknown[]): Promise<QueryResult<T>> {
+      calls.push({ text, values })
+      if (!text.includes("t.lifecycle_status IN ('planned', 'budgeted', 'executing', 'tracked')")) {
+        throw new Error('Missing guarded lifecycle predicate')
+      }
+      if (!text.includes("t.spending_mode = 'guarded'")) {
+        throw new Error('Missing guarded spending-mode predicate')
+      }
+      const eligibleLifecycle = ['planned', 'budgeted', 'executing', 'tracked'].includes(lifecycleStatus)
+      if (!eligibleLifecycle || spendingMode !== 'guarded' || Number(currentSpend) + Number(reservedSpend) + Number(values?.[2] ?? 0) > Number(budget)) {
+        return { command: 'UPDATE', fields: [], rowCount: 0, rows: [] } as QueryResult<T>
+      }
+      task.reserved_spend = (Number(reservedSpend) + Number(values?.[2] ?? 0)).toFixed(6)
+      return { command: 'UPDATE', fields: [], rowCount: 1, rows: [task] } as QueryResult<T>
+    },
+  }
+  return { db, calls, task }
+}
+
 describe('Phase 2.2 focused repositories', () => {
   test('agent repository scopes reads and preserves NUMERIC values as strings', async () => {
     const { db, calls } = fakeDb()
@@ -108,6 +142,53 @@ describe('Phase 2.2 focused repositories', () => {
     expect(task?.currentSpend).toBe('0.000000')
     expect(calls[0]?.text).toContain('INNER JOIN agents AS a')
     expect(calls[0]?.values).toEqual(['task-1', 'user-1'])
+  })
+
+  test('blocked tasks cannot receive a guarded reservation or change spend', async () => {
+    const { db, calls, task } = reservationFakeDb('blocked')
+    const result = await new TaskRepository(db).reserveSpendForUser('task-1', 'user-1', '0.250000')
+
+    expect(result).toBeNull()
+    expect(task.reserved_spend).toBe('0.000000')
+    expect(task.current_spend).toBe('0.000000')
+    expect(calls[0]?.text).toContain("t.lifecycle_status IN ('planned', 'budgeted', 'executing', 'tracked')")
+  })
+
+  test('eligible tasks with headroom still receive guarded reservations', async () => {
+    const { db, task } = reservationFakeDb('planned')
+    const result = await new TaskRepository(db).reserveSpendForUser('task-1', 'user-1', '0.250000')
+
+    expect(result?.reservedSpend).toBe('0.250000')
+    expect(task.current_spend).toBe('0.000000')
+  })
+
+  test('observe-mode tasks cannot receive guarded reservations or change spend', async () => {
+    const { db, task } = reservationFakeDb('planned', '0.000000', '0.000000', '1.000000', 'observe')
+    const result = await new TaskRepository(db).reserveSpendForUser('task-1', 'user-1', '0.250000')
+
+    expect(result).toBeNull()
+    expect(task.reserved_spend).toBe('0.000000')
+    expect(task.current_spend).toBe('0.000000')
+  })
+
+  test('terminal lifecycle states cannot receive guarded reservations', async () => {
+    for (const lifecycleStatus of ['failed', 'reconciled']) {
+      const { db, task } = reservationFakeDb(lifecycleStatus)
+      const result = await new TaskRepository(db).reserveSpendForUser('task-1', 'user-1', '0.250000')
+
+      expect(result).toBeNull()
+      expect(task.reserved_spend).toBe('0.000000')
+      expect(task.current_spend).toBe('0.000000')
+    }
+  })
+
+  test('the existing budget predicate still rejects reservations over remaining headroom', async () => {
+    const { db, task } = reservationFakeDb('planned', '0.800000', '0.100000', '1.000000')
+    const result = await new TaskRepository(db).reserveSpendForUser('task-1', 'user-1', '0.250000')
+
+    expect(result).toBeNull()
+    expect(task.reserved_spend).toBe('0.100000')
+    expect(task.current_spend).toBe('0.800000')
   })
 
   test('event, transaction, and reconciliation repositories scope through the task owner', async () => {

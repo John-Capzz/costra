@@ -9,8 +9,10 @@ import { TaskRepository } from '../repositories/tasks'
 import type { DatabasePool, ExecutionEventRecord, TaskRecord } from '../repositories/types'
 import { persistReconciliation } from '../services/reconciliation'
 import { recordTaskEvent } from '../services/task-events'
+import { transitionTask } from '../services/task-lifecycle'
+import { ExecutionRequestRepository } from '../repositories/execution-requests'
 import { validateIdentifier, validateTaskBody, validateTaskEventBody } from '../validation'
-import { NotFoundError, ValidationError } from '../errors'
+import { ConflictError, NotFoundError, ValidationError } from '../errors'
 
 function serializeTask(task: TaskRecord) {
   return { ...task, budget: task.budget, estimated: task.estimated, currentSpend: task.currentSpend }
@@ -43,7 +45,10 @@ export function createTasksRouter(db?: DatabasePool) {
         const plan = await new PlanRepository(pool).findByIdForUser(input.planId, principal.userId)
         if (!plan || plan.agentId !== agent.id) throw new NotFoundError('Plan not found.')
       }
-      const task = await new TaskRepository(pool).createForUser(principal.userId, { agentId: agent.id, planId: input.planId ?? null, description: input.description, budget: input.budget, estimated: input.estimated, spendingMode: 'observe' })
+      if (input.spendingMode === 'guarded' && !input.planId) {
+        throw new ValidationError('Guarded tasks require a planId: controlled payments are bound to a persisted plan.')
+      }
+      const task = await new TaskRepository(pool).createForUser(principal.userId, { agentId: agent.id, planId: input.planId ?? null, description: input.description, budget: input.budget, estimated: input.estimated, spendingMode: input.spendingMode })
       if (!task) throw new NotFoundError('Task could not be created.')
       res.status(201).json(serializeTask(task))
     } catch (error) { next(asDatabaseUnavailable(error)) }
@@ -80,6 +85,45 @@ export function createTasksRouter(db?: DatabasePool) {
       res.json(serializeTask(task))
     } catch (error) { next(asDatabaseUnavailable(error)) }
   })
+  // Budget approval: the owner approves a guarded task's budget, which queues it
+  // for agent execution (planned -> budgeted). The local task worker picks it up.
+  router.post('/:id/approve', async (req, res, next) => {
+    try {
+      const principal = requireAuthenticatedPrincipal(req.principal)
+      const taskId = validateIdentifier(req.params.id, 'id')
+      const pool = db ?? getDefaultDatabasePool()
+      const task = await new TaskRepository(pool).findByIdForUser(taskId, principal.userId)
+      if (!task) throw new NotFoundError('Task not found.')
+      if (task.spendingMode !== 'guarded' || !task.planId) {
+        throw new ConflictError('Only guarded tasks linked to a plan can be approved for agent execution.')
+      }
+      const plan = await new PlanRepository(pool).findByIdForUser(task.planId, principal.userId)
+      if (!plan || plan.status !== 'approved') throw new ConflictError('The linked plan must be approved first.')
+      if (task.lifecycleStatus !== 'planned') {
+        throw new ConflictError(`The task is already ${task.lifecycleStatus}.`)
+      }
+      const result = await transitionTask(pool, {
+        taskId, userId: principal.userId, to: 'budgeted',
+        idempotencyKey: `approve:${taskId}`,
+        event: { description: 'Budget approved by the task owner.', metadata: { budget: task.budget }, executionMode: 'simulated' },
+      })
+      res.json(serializeTask(result.task))
+    } catch (error) { next(asDatabaseUnavailable(error)) }
+  })
+  router.get('/:id/executions', async (req, res, next) => {
+    try {
+      const principal = requireAuthenticatedPrincipal(req.principal)
+      const taskId = validateIdentifier(req.params.id, 'id')
+      const pool = db ?? getDefaultDatabasePool()
+      const task = await new TaskRepository(pool).findByIdForUser(taskId, principal.userId)
+      if (!task) throw new NotFoundError('Task not found.')
+      const executions = await new ExecutionRequestRepository(pool).listForTaskForUser(taskId, principal.userId)
+      res.json({
+        executions: executions.map((record) => ({ ...record, createdAt: record.createdAt.toISOString(), updatedAt: record.updatedAt.toISOString() })),
+        total: executions.length,
+      })
+    } catch (error) { next(asDatabaseUnavailable(error)) }
+  })
   router.post('/:id/reconcile', async (req, res, next) => {
     try {
       const principal = requireAuthenticatedPrincipal(req.principal)
@@ -87,7 +131,17 @@ export function createTasksRouter(db?: DatabasePool) {
       const pool = db ?? getDefaultDatabasePool()
       const task = await new TaskRepository(pool).findByIdForUser(taskId, principal.userId)
       if (!task) throw new NotFoundError('Task not found.')
+      if (task.spendingMode === 'guarded' && (task.lifecycleStatus === 'budgeted' || task.lifecycleStatus === 'executing')) {
+        throw new ConflictError('The guarded task is still running and cannot be reconciled yet.')
+      }
       const record = await persistReconciliation(pool, { taskId, userId: principal.userId, estimatedCost: task.estimated ?? '0.000000', budget: task.budget, actualCost: task.currentSpend })
+      if (task.lifecycleStatus === 'tracked') {
+        await transitionTask(pool, {
+          taskId, userId: principal.userId, to: 'reconciled',
+          idempotencyKey: `reconcile:${taskId}`,
+          event: { description: 'Planned vs actual reconciled.' },
+        })
+      }
       res.json(serializeReconciliation(record))
     } catch (error) { next(asDatabaseUnavailable(error)) }
   })

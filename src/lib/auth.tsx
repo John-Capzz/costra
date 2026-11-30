@@ -1,5 +1,5 @@
-import { createContext, useContext, useEffect, useMemo, useState } from 'react'
-import type { AuthSessionResponse, AuthUser } from './api-client'
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import type { AuthSessionResponse, AuthUser, CircleAuthInput } from './api-client'
 import { costraApi, ApiClientError } from './api-client'
 
 interface AuthContextValue {
@@ -7,6 +7,10 @@ interface AuthContextValue {
   loading: boolean
   error: string | null
   login(email: string, password: string): Promise<void>
+  circleSignup(input: CircleAuthInput): Promise<void>
+  circleLogin(input: CircleAuthInput): Promise<void>
+  walletLogin(input: { address: string; nonce: string; signature: `0x${string}` }): Promise<void>
+  emailLogin(token: string): Promise<void>
   logout(): Promise<void>
 }
 
@@ -16,6 +20,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+
+  const emailLogin = useCallback(async (token: string) => {
+    setError(null)
+    const session = await costraApi.emailLoginVerify(token)
+    setUser(session.user)
+  }, [])
 
   useEffect(() => {
     let active = true
@@ -40,11 +50,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const session: AuthSessionResponse = await costraApi.login(email, password)
       setUser(session.user)
     },
+    async circleSignup(input) {
+      setError(null)
+      const session = await costraApi.circleSignup(input)
+      setUser(session.user)
+    },
+    async circleLogin(input) {
+      setError(null)
+      const session = await costraApi.circleLogin(input)
+      setUser(session.user)
+    },
+    async walletLogin(input) {
+      setError(null)
+      const session = await costraApi.walletLogin(input)
+      setUser(session.user)
+    },
+    emailLogin,
     async logout() {
       await costraApi.logout()
       setUser(null)
     },
-  }), [user, loading, error])
+  }), [user, loading, error, emailLogin])
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }

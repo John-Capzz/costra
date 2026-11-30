@@ -4,7 +4,7 @@ import { ApiClientError, CostraApiClient, getApiClientRuntimeConfig } from '../s
 describe('Phase 5.1 frontend API client', () => {
   test('normalizes runtime configuration without inventing credentials', () => {
     expect(getApiClientRuntimeConfig({
-      VITE_COSTRA_API_BASE_URL: 'http://api.test/api/v1/',
+      VITE_API_BASE_URL: 'http://api.test/api/v1/',
     })).toEqual({ baseUrl: 'http://api.test/api/v1' })
   })
 

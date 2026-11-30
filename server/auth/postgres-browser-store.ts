@@ -2,8 +2,8 @@ import type { Pool, QueryResultRow } from 'pg'
 import type { BrowserSessionRecord, BrowserSessionStore } from './browser-session'
 import { getDefaultDatabasePool } from '../db/pool'
 
-interface UserRow extends QueryResultRow { id: string; email: string; name: string | null; password_hash: string | null }
-interface SessionRow extends QueryResultRow { id: string; user_id: string; email: string; name: string | null; csrf_token: string; expires_at: Date; revoked_at: Date | null }
+interface UserRow extends QueryResultRow { id: string; email: string | null; name: string | null; password_hash: string | null }
+interface SessionRow extends QueryResultRow { id: string; user_id: string; email: string | null; name: string | null; csrf_token: string; expires_at: Date; revoked_at: Date | null }
 
 export class PostgresBrowserSessionStore implements BrowserSessionStore {
   constructor(private readonly configuredPool?: Pick<Pool, 'query'>) {}

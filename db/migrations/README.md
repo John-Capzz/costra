@@ -4,6 +4,10 @@ Migrations are ordered SQL files applied by the `db:migrate` script. The
 migration runner records successful versions in `schema_migrations` and runs
 each migration in its own transaction.
 
+Migration `0017_execution_submission_attempts.sql` adds the durable
+submission-attempt persistence boundary. It is a foundation only: the current
+execution service does not create attempts, allocate nonces, or run recovery.
+
 ## Fresh database
 
 Configure `DATABASE_URL` or the `PG*` variables, then run:

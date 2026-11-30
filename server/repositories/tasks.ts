@@ -65,6 +65,12 @@ export interface CreateTaskInput {
   idempotencyKey?: string | null
 }
 
+export interface WorkerTaskCandidate {
+  taskId: string
+  userId: string
+  lifecycleStatus: TaskRecord['lifecycleStatus']
+}
+
 export class TaskRepository {
   constructor(private readonly db: Queryable) {}
 
@@ -78,6 +84,43 @@ export class TaskRepository {
       [taskId, userId],
     )
     return result.rows[0] ? mapTask(result.rows[0]) : null
+  }
+
+  async findByIdForUserForUpdate(taskId: string, userId: string): Promise<TaskRecord | null> {
+    const result = await this.db.query<TaskRow>(
+      `SELECT ${taskColumns}
+         FROM tasks AS t
+         INNER JOIN agents AS a ON a.id = t.agent_id
+        WHERE t.id = $1 AND a.user_id = $2
+        LIMIT 1
+        FOR UPDATE OF t`,
+      [taskId, userId],
+    )
+    return result.rows[0] ? mapTask(result.rows[0]) : null
+  }
+
+  /**
+   * System-level (cross-user) candidate scan for the local task worker.
+   * Returns owner identity so every subsequent operation stays ownership-scoped.
+   * Candidates are not locked: claiming happens through the conditional
+   * lifecycle transition (budgeted -> executing), which only one worker can win.
+   */
+  async listWorkerCandidates(input: { limit: number; staleBefore: Date }): Promise<WorkerTaskCandidate[]> {
+    const result = await this.db.query<{ id: string; user_id: string; lifecycle_status: TaskRecord['lifecycleStatus'] }>(
+      `SELECT t.id, a.user_id, t.lifecycle_status
+         FROM tasks AS t
+         INNER JOIN agents AS a ON a.id = t.agent_id
+        WHERE t.spending_mode = 'guarded'
+          AND t.plan_id IS NOT NULL
+          AND (
+            t.lifecycle_status = 'budgeted'
+            OR (t.lifecycle_status IN ('executing', 'tracked') AND t.updated_at < $2)
+          )
+        ORDER BY t.updated_at ASC
+        LIMIT $1`,
+      [input.limit, input.staleBefore],
+    )
+    return result.rows.map((row) => ({ taskId: row.id, userId: row.user_id, lifecycleStatus: row.lifecycle_status }))
   }
 
   async listForUser(userId: string, agentId?: string): Promise<TaskRecord[]> {
@@ -177,6 +220,8 @@ export class TaskRepository {
               updated_at = NOW()
         WHERE t.id = $1
           AND t.currency = 'USDC'
+          AND t.spending_mode = 'guarded'
+          AND t.lifecycle_status IN ('planned', 'budgeted', 'executing', 'tracked')
           AND EXISTS (SELECT 1 FROM agents AS a WHERE a.id = t.agent_id AND a.user_id = $2)
           AND t.current_spend + t.reserved_spend + $3 <= t.budget
        RETURNING ${taskReturningColumns}`,

@@ -79,6 +79,8 @@ describe('Phase 2.1 migration foundation', () => {
       '0007_guarded_execution',
       '0008_rate_limit_buckets',
       '0009_browser_auth', '0010_session_csrf_tokens', '0011_agent_wallet_address', '0012_task_results',
+      '0013_circle_identity', '0014_wallet_sessions', '0015_email_auth_tokens', '0016_google_auth',
+      '0017_execution_submission_attempts',
     ])
   })
 
@@ -106,11 +108,13 @@ describe('Phase 2.1 migration foundation', () => {
       '0007_guarded_execution',
       '0008_rate_limit_buckets',
       '0009_browser_auth', '0010_session_csrf_tokens', '0011_agent_wallet_address', '0012_task_results',
+      '0013_circle_identity', '0014_wallet_sessions', '0015_email_auth_tokens', '0016_google_auth',
+      '0017_execution_submission_attempts',
     ])
     expect(second.applied).toEqual([])
-    expect(second.alreadyApplied).toHaveLength(12)
-    expect(database.began).toBe(12)
-    expect(database.committed).toBe(12)
+    expect(second.alreadyApplied).toHaveLength(17)
+    expect(database.began).toBe(17)
+    expect(database.committed).toBe(17)
     expect(database.rolledBack).toBe(0)
     expect(database.released).toBe(2)
   })

@@ -36,11 +36,38 @@ export class ExecutionRequestRepository {
     return result.rows[0] ? mapExecution(result.rows[0]) : null
   }
 
+  /**
+   * Loads the request and locks only that request row. The caller must provide
+   * a client that is already inside the transaction which will create the
+   * submission attempt.
+   */
+  async findByIdForUserForUpdate(id: string, userId: string): Promise<ExecutionRequestRecord | null> {
+    const result = await this.db.query<ExecutionRequestRow>(
+      `SELECT er.id, er.user_id, er.agent_id, er.task_id, er.plan_id, er.amount, er.reserved_amount,
+        er.currency, er.network, er.destination, er.mode, er.status, er.idempotency_key, er.tx_hash, er.created_at, er.updated_at
+       FROM execution_requests AS er
+       INNER JOIN agents AS a ON a.id = er.agent_id AND a.user_id = er.user_id
+       INNER JOIN tasks AS t ON t.id = er.task_id AND t.agent_id = er.agent_id AND t.plan_id = er.plan_id
+       INNER JOIN cost_plans AS p ON p.id = er.plan_id AND p.agent_id = er.agent_id
+       WHERE er.id = $1 AND er.user_id = $2
+       FOR UPDATE OF er, a, t, p`, [id, userId],
+    )
+    return result.rows[0] ? mapExecution(result.rows[0]) : null
+  }
+
   async findByIdempotencyKeyForUser(userId: string, key: string): Promise<ExecutionRequestRecord | null> {
     const result = await this.db.query<ExecutionRequestRow>(
       `SELECT ${columns} FROM execution_requests WHERE user_id = $1 AND idempotency_key = $2 LIMIT 1`, [userId, key],
     )
     return result.rows[0] ? mapExecution(result.rows[0]) : null
+  }
+
+  async listForTaskForUser(taskId: string, userId: string): Promise<ExecutionRequestRecord[]> {
+    const result = await this.db.query<ExecutionRequestRow>(
+      `SELECT ${columns} FROM execution_requests WHERE task_id = $1 AND user_id = $2 ORDER BY created_at DESC`,
+      [taskId, userId],
+    )
+    return result.rows.map(mapExecution)
   }
 
   async findByTxHashForUser(userId: string, txHash: string): Promise<ExecutionRequestRecord | null> {

@@ -33,6 +33,13 @@ function getBrowserXhrConstructor(): BrowserXhrConstructor | undefined {
 
 export interface AuthUser { id: string; email: string | null; name: string | null }
 export interface AuthSessionResponse { user: AuthUser; expiresAt?: string; authMethod?: 'api_key' | 'browser_session'; csrfToken?: string }
+export interface CircleAuthInput {
+  email: string
+  circleUserToken: string
+  encryptionKey?: string
+  walletAddress?: string
+}
+export interface WalletAuthChallenge { nonce: string; message: string; expiresAt: string }
 
 export interface ApiErrorPayload {
   error: string
@@ -61,8 +68,8 @@ export interface ApiClientRuntimeConfig {
 
 export type ApiMoney = string
 
-const DEFAULT_API_BASE_URL = import.meta.env.VITE_API_BASE_URL
-  ?? (typeof window !== 'undefined' && window.location.hostname !== 'localhost'
+const DEFAULT_API_BASE_URL = (import.meta as ImportMeta & { env?: { VITE_API_BASE_URL?: string } }).env?.VITE_API_BASE_URL
+  ?? (typeof globalThis !== 'undefined' && (globalThis as typeof globalThis & { location?: { hostname?: string } }).location?.hostname !== 'localhost'
     ? 'https://costra-api.onrender.com/api/v1'
     : '/api/v1')
 
@@ -254,6 +261,7 @@ export interface CreateTaskInput {
   budget: string
   estimated?: string
   planId?: string
+  spendingMode?: 'observe' | 'guarded'
 }
 
 export interface CreateTaskEventInput {
@@ -303,6 +311,46 @@ export class CostraApiClient {
     return response
   }
 
+  async circleOtp(email: string, deviceId: string): Promise<{ deviceToken: string | null; deviceId: string }> {
+    return this.post('/auth/circle/otp', { email, deviceId })
+  }
+
+  async circleSignup(input: CircleAuthInput): Promise<AuthSessionResponse> {
+    const response = await this.post<AuthSessionResponse>('/auth/circle/signup', input)
+    this.csrfToken = response.csrfToken ?? null
+    return response
+  }
+
+  async circleLogin(input: CircleAuthInput): Promise<AuthSessionResponse> {
+    const response = await this.post<AuthSessionResponse>('/auth/circle/login', input)
+    this.csrfToken = response.csrfToken ?? null
+    return response
+  }
+
+  walletChallenge(address: string): Promise<WalletAuthChallenge> {
+    return this.post('/auth/wallet/nonce', { address })
+  }
+
+  async walletLogin(input: { address: string; nonce: string; signature: `0x${string}` }): Promise<AuthSessionResponse> {
+    const response = await this.post<AuthSessionResponse>('/auth/wallet/verify', input)
+    this.csrfToken = response.csrfToken ?? null
+    return response
+  }
+
+  emailLoginRequest(email: string): Promise<{ ok: boolean; message: string }> {
+    return this.post('/auth/email/request', { email })
+  }
+
+  async emailLoginVerify(token: string): Promise<AuthSessionResponse> {
+    const response = await this.post<AuthSessionResponse>('/auth/email/verify', { token })
+    this.csrfToken = response.csrfToken ?? null
+    return response
+  }
+
+  googleStartUrl(): string {
+    return `${this.baseUrl}/auth/google/start`
+  }
+
   async logout(): Promise<void> {
     const csrfToken = this.csrfToken ?? await this.getCsrf()
     this.csrfToken = csrfToken
@@ -335,6 +383,14 @@ export class CostraApiClient {
 
   createTask(input: CreateTaskInput): Promise<TaskApiRecord> {
     return this.post('/tasks', input)
+  }
+
+  approveTask(taskId: string): Promise<TaskApiRecord> {
+    return this.post(`/tasks/${encodeURIComponent(taskId)}/approve`, {})
+  }
+
+  getTaskExecutions(taskId: string): Promise<{ executions: ExecutionApiRecord[]; total: number }> {
+    return this.get(`/tasks/${encodeURIComponent(taskId)}/executions`)
   }
 
   recordTaskEvent(taskId: string, input: CreateTaskEventInput): Promise<TaskEventApiRecord> {

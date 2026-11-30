@@ -11,6 +11,7 @@
     "db:seed-demo-user": "tsx scripts/seed-demo-user.ts",
     "demo:setup": "tsx scripts/setup-demo-api-key.ts",
     "demo:agent": "tsx scripts/demo-agent.ts",
+    "worker:local": "tsx scripts/task-worker.ts",
     "lint:check": "oxlint src server sdk --quiet",
     "deploy:self": "bun run ./scripts/self-deploy.ts",
     "compass:deploy": "bun run ./scripts/compass-deploy.ts",

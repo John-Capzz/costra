@@ -179,7 +179,7 @@ environment for staging and clear the variables after provisioning.
 | `CORS_ORIGIN` | Allowed CORS origin (default: http://localhost:5173) |
 | `PORT` | API server port (default: 3001) |
 
-Browser dashboard authentication uses a PostgreSQL-backed session cookie. Seed a user with a scrypt password verifier through a controlled staging/operations procedure; do not place passwords or API keys in `VITE_*` configuration. SDK and server-to-server clients continue to use API keys.
+Browser dashboard authentication uses a PostgreSQL-backed session cookie. The primary onboarding paths are Resend email magic links and, when configured, Google OAuth/OIDC. Wallet-signature login remains an optional alternative. Do not place passwords, OAuth secrets, or API keys in `VITE_*` configuration. SDK and server-to-server clients continue to use API keys.
 
 ---
 
