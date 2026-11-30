@@ -14,6 +14,7 @@ COSTRA handles economic decisions for autonomous agents. Treat it as financial i
 ## Browser Authentication
 
 - The browser uses a PostgreSQL-backed opaque session in an HttpOnly cookie; API keys are never embedded in frontend bundles or environment variables.
+- Email magic-link authentication uses single-use, expiring token hashes sent through the configured Resend account. Google OAuth/OIDC is available only when the server-side Google client configuration is present and the identity token passes signature, issuer, audience, subject, and expiry checks.
 - Passwords are verified with Node's scrypt implementation and only the derived password verifier is stored.
 - Sessions expire after eight hours and logout revokes the server-side session.
 - State-changing browser requests require a session-bound CSRF token sent in the `X-CSRF-Token` header. The token is generated at login, stored with the server-side browser session, returned in the login response, and kept only in frontend memory. API-key requests are not subject to browser-session CSRF checks.

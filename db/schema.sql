@@ -9,9 +9,11 @@ CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 -- ---- Users ------------------------------------------------
 CREATE TABLE users (
   id          UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-  email       TEXT UNIQUE NOT NULL,
+  email       TEXT UNIQUE,
   name        TEXT,
   password_hash TEXT,
+  circle_user_id TEXT UNIQUE,
+  wallet_address TEXT CHECK (wallet_address IS NULL OR wallet_address ~ '^0x[0-9a-fA-F]{40}$'),
   created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -32,6 +34,68 @@ CREATE TABLE browser_sessions (
 
 CREATE INDEX idx_browser_sessions_user ON browser_sessions(user_id);
 CREATE INDEX idx_browser_sessions_active ON browser_sessions(token_hash, expires_at) WHERE revoked_at IS NULL;
+
+-- ---- External authentication identities ------------------
+CREATE TABLE auth_identities (
+  id                UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  user_id           UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  provider          TEXT NOT NULL CHECK (provider IN ('google')),
+  provider_subject  TEXT NOT NULL,
+  email             TEXT,
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (provider, provider_subject),
+  UNIQUE (user_id, provider)
+);
+
+CREATE INDEX idx_auth_identities_user ON auth_identities(user_id);
+
+-- Short-lived, one-use OAuth state and PKCE verifier records.
+CREATE TABLE google_oauth_states (
+  id             UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  state_hash     TEXT NOT NULL UNIQUE,
+  code_verifier  TEXT NOT NULL,
+  expires_at     TIMESTAMPTZ NOT NULL,
+  used_at        TIMESTAMPTZ,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_google_oauth_states_active
+  ON google_oauth_states(state_hash, expires_at)
+  WHERE used_at IS NULL;
+
+-- ---- Wallet authentication nonces ------------------------
+CREATE TABLE wallet_auth_nonces (
+  id             UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  wallet_address TEXT NOT NULL,
+  nonce          TEXT NOT NULL UNIQUE,
+  message        TEXT NOT NULL,
+  expires_at     TIMESTAMPTZ NOT NULL,
+  used_at        TIMESTAMPTZ,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_wallet_auth_nonces_active
+  ON wallet_auth_nonces(nonce, expires_at)
+  WHERE used_at IS NULL;
+
+-- ---- Email magic-link authentication ---------------------
+CREATE TABLE email_auth_tokens (
+  id          UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  email       TEXT NOT NULL,
+  token_hash  TEXT NOT NULL UNIQUE,
+  expires_at  TIMESTAMPTZ NOT NULL,
+  used_at     TIMESTAMPTZ,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_email_auth_tokens_active
+  ON email_auth_tokens(token_hash, expires_at)
+  WHERE used_at IS NULL;
+
+CREATE UNIQUE INDEX idx_users_wallet_address_unique
+  ON users(wallet_address)
+  WHERE wallet_address IS NOT NULL;
 
 -- ---- API Keys ---------------------------------------------
 -- Keys are stored as SHA-256 hashes — never plaintext.
@@ -239,6 +303,56 @@ CREATE TABLE execution_requests (
   UNIQUE (user_id, idempotency_key)
 );
 
+-- ---- Durable execution submission attempts ----------------
+-- This records future broadcast/recovery state; it does not itself submit.
+ALTER TABLE execution_requests
+  ADD CONSTRAINT execution_requests_identity_unique
+  UNIQUE (id, user_id, task_id);
+
+CREATE TABLE execution_submission_attempts (
+  id                   UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  execution_request_id UUID NOT NULL,
+  user_id              UUID NOT NULL,
+  task_id              UUID NOT NULL,
+  chain_id             BIGINT NOT NULL CHECK (chain_id = 5042002),
+  token_address        TEXT NOT NULL CHECK (token_address ~ '^0x[0-9a-fA-F]{40}$'),
+  sender_address       TEXT NOT NULL CHECK (sender_address ~ '^0x[0-9a-fA-F]{40}$'),
+  destination_address  TEXT NOT NULL CHECK (destination_address ~ '^0x[0-9a-fA-F]{40}$'),
+  amount_base_units    NUMERIC(78, 0) NOT NULL CHECK (amount_base_units > 0),
+  reserved_amount      NUMERIC(18, 6) NOT NULL CHECK (reserved_amount > 0),
+  nonce                BIGINT CHECK (nonce IS NULL OR nonce >= 0),
+  intent_hash          TEXT NOT NULL CHECK (intent_hash ~ '^0x[0-9a-fA-F]{64}$'),
+  tx_hash              TEXT CHECK (tx_hash IS NULL OR tx_hash ~ '^0x[0-9a-fA-F]{64}$'),
+  status               TEXT NOT NULL DEFAULT 'prepared'
+                       CHECK (status IN ('prepared','broadcast_unknown','submitted','pending','confirmed','reverted','failed','manual_review')),
+  last_error           TEXT CHECK (last_error IS NULL OR length(last_error) <= 4000),
+  recovery_metadata    JSONB,
+  created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  broadcast_at         TIMESTAMPTZ,
+  resolved_at          TIMESTAMPTZ,
+  FOREIGN KEY (execution_request_id, user_id, task_id)
+    REFERENCES execution_requests(id, user_id, task_id) ON DELETE CASCADE,
+  CHECK (resolved_at IS NULL OR status IN ('confirmed', 'reverted', 'failed')),
+  UNIQUE (execution_request_id),
+  UNIQUE (intent_hash)
+);
+
+CREATE UNIQUE INDEX execution_submission_attempts_tx_hash_unique
+  ON execution_submission_attempts(tx_hash) WHERE tx_hash IS NOT NULL;
+CREATE UNIQUE INDEX execution_submission_attempts_sender_nonce_unique
+  ON execution_submission_attempts(chain_id, sender_address, nonce) WHERE nonce IS NOT NULL;
+CREATE INDEX idx_execution_submission_attempts_user
+  ON execution_submission_attempts(user_id, created_at DESC);
+CREATE INDEX idx_execution_submission_attempts_task
+  ON execution_submission_attempts(task_id, created_at DESC);
+CREATE INDEX idx_execution_submission_attempts_recoverable
+  ON execution_submission_attempts(status, created_at ASC)
+  WHERE status IN ('prepared', 'broadcast_unknown', 'submitted', 'pending');
+
+CREATE TRIGGER trg_execution_submission_attempts_updated
+  BEFORE UPDATE ON execution_submission_attempts FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
 -- ---- Distributed rate-limit buckets ----------------------
 CREATE TABLE rate_limit_buckets (
   bucket_key         TEXT PRIMARY KEY,
@@ -286,3 +400,5 @@ CREATE TRIGGER trg_cost_plans_updated BEFORE UPDATE ON cost_plans FOR EACH ROW E
 CREATE TRIGGER trg_users_updated      BEFORE UPDATE ON users      FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 CREATE TRIGGER trg_execution_requests_updated
   BEFORE UPDATE ON execution_requests FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER trg_auth_identities_updated
+  BEFORE UPDATE ON auth_identities FOR EACH ROW EXECUTE FUNCTION set_updated_at();

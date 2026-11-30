@@ -7,7 +7,7 @@
 // ============================================================
 
 import type { Task } from '@/types'
-import { createPublicClient, createWalletClient, encodeFunctionData, http, parseUnits, type Address, type Hash } from 'viem'
+import { createPublicClient, createWalletClient, decodeEventLog, encodeFunctionData, http, parseUnits, TransactionReceiptNotFoundError, type Address, type Hash, type Hex } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { arcTestnet } from 'viem/chains'
 import { getUsdc } from '../onchain-facts'
@@ -22,6 +22,17 @@ const ERC20_TRANSFER_ABI = [{
   name: 'transfer', type: 'function', stateMutability: 'nonpayable',
   inputs: [{ name: 'to', type: 'address' }, { name: 'amount', type: 'uint256' }],
   outputs: [{ name: 'success', type: 'bool' }],
+}] as const
+
+const ERC20_TRANSFER_EVENT_ABI = [{
+  type: 'event',
+  name: 'Transfer',
+  inputs: [
+    { name: 'from', type: 'address', indexed: true },
+    { name: 'to', type: 'address', indexed: true },
+    { name: 'value', type: 'uint256', indexed: false },
+  ],
+  anonymous: false,
 }] as const
 
 export class ArcAdapterConfigurationError extends Error {
@@ -102,6 +113,119 @@ export interface ArcTransactionReceipt {
   gasUsed: string
   effectiveGasPrice: string
   feeUsdc: string
+}
+
+export interface ArcUsdcTransferExpectation {
+  chainId: number
+  tokenAddress: string
+  senderAddress: string
+  destinationAddress: string
+  amountBaseUnits: bigint | string
+}
+
+export interface ArcReceiptLog {
+  address: string
+  data: Hex
+  topics: readonly Hex[]
+}
+
+export type ArcReceiptVerification =
+  | { kind: 'verified'; receipt: ArcTransactionReceipt; transfer: { tokenAddress: string; senderAddress: string; destinationAddress: string; amountBaseUnits: bigint } }
+  | { kind: 'reverted'; receipt: ArcTransactionReceipt }
+  | { kind: 'pending'; hash: Hash; chainId: typeof ARC_TESTNET_CHAIN_ID }
+  | { kind: 'unavailable'; hash: Hash; chainId: typeof ARC_TESTNET_CHAIN_ID }
+  | { kind: 'invalid'; hash: Hash; chainId: typeof ARC_TESTNET_CHAIN_ID; reason: string }
+
+function normalizeEvmAddress(value: string): string | null {
+  return /^0x[0-9a-fA-F]{40}$/.test(value) ? value.toLowerCase() : null
+}
+
+function exactAmount(value: bigint | string): bigint | null {
+  if (typeof value === 'bigint') return value >= 0n ? value : null
+  if (!/^(0|[1-9][0-9]*)$/.test(value)) return null
+  try { return BigInt(value) } catch { return null }
+}
+
+export function verifyArcUsdcReceiptEvidence(input: {
+  requestedHash: string
+  chainId: number
+  receiptHash: string
+  receiptStatus: 'success' | 'reverted'
+  blockNumber: bigint
+  gasUsed: bigint
+  effectiveGasPrice: bigint
+  logs: readonly ArcReceiptLog[]
+  expectation: ArcUsdcTransferExpectation
+}): ArcReceiptVerification {
+  const hash = input.requestedHash as Hash
+  const expectedToken = normalizeEvmAddress(input.expectation.tokenAddress)
+  const expectedSender = normalizeEvmAddress(input.expectation.senderAddress)
+  const expectedDestination = normalizeEvmAddress(input.expectation.destinationAddress)
+  const expectedAmount = exactAmount(input.expectation.amountBaseUnits)
+
+  const summary = (): ArcTransactionReceipt => ({
+    hash: input.receiptHash as Hash,
+    status: input.receiptStatus === 'success' ? 'success' : 'failed',
+    blockNumber: input.blockNumber.toString(),
+    gasUsed: input.gasUsed.toString(),
+    effectiveGasPrice: input.effectiveGasPrice.toString(),
+    feeUsdc: nativeGasUnitsToUsdc(input.gasUsed * input.effectiveGasPrice),
+  })
+
+  if (!/^0x[0-9a-fA-F]{64}$/.test(input.requestedHash) || !/^0x[0-9a-fA-F]{64}$/.test(input.receiptHash)) {
+    return { kind: 'invalid', hash, chainId: ARC_TESTNET_CHAIN_ID, reason: 'invalid_hash' }
+  }
+  if (input.chainId !== ARC_TESTNET_CHAIN_ID || input.expectation.chainId !== ARC_TESTNET_CHAIN_ID) {
+    return { kind: 'invalid', hash, chainId: ARC_TESTNET_CHAIN_ID, reason: 'wrong_chain' }
+  }
+  if (input.receiptHash.toLowerCase() !== input.requestedHash.toLowerCase()) {
+    return { kind: 'invalid', hash, chainId: ARC_TESTNET_CHAIN_ID, reason: 'receipt_hash_mismatch' }
+  }
+  if (!expectedToken || expectedToken !== ARC_TESTNET_USDC_ADDRESS.toLowerCase()) {
+    return { kind: 'invalid', hash, chainId: ARC_TESTNET_CHAIN_ID, reason: 'wrong_token' }
+  }
+  if (!expectedSender || !expectedDestination || expectedAmount === null || expectedAmount <= 0n) {
+    return { kind: 'invalid', hash, chainId: ARC_TESTNET_CHAIN_ID, reason: 'invalid_expectation' }
+  }
+
+  const matchingTransfers: Array<{ tokenAddress: string; senderAddress: string; destinationAddress: string; amountBaseUnits: bigint }> = []
+  for (const log of input.logs) {
+    if (normalizeEvmAddress(log.address) !== expectedToken) continue
+    if (log.topics.length === 0) continue
+    try {
+      const decoded = decodeEventLog({
+        abi: ERC20_TRANSFER_EVENT_ABI,
+        data: log.data,
+        topics: log.topics as [Hex, ...Hex[]],
+      })
+      if (decoded.eventName !== 'Transfer') continue
+      const sender = normalizeEvmAddress(decoded.args.from)
+      const destination = normalizeEvmAddress(decoded.args.to)
+      if (sender === expectedSender && destination === expectedDestination && decoded.args.value === expectedAmount) {
+        matchingTransfers.push({
+          tokenAddress: expectedToken,
+          senderAddress: sender,
+          destinationAddress: destination,
+          amountBaseUnits: decoded.args.value,
+        })
+      }
+    } catch {
+      // Ignore logs that are not valid Transfer events for this ABI.
+    }
+  }
+
+  if (input.receiptStatus !== 'success') return { kind: 'reverted', receipt: summary() }
+  if (matchingTransfers.length !== 1) {
+    return { kind: 'invalid', hash, chainId: ARC_TESTNET_CHAIN_ID, reason: matchingTransfers.length === 0 ? 'missing_transfer' : 'ambiguous_transfer' }
+  }
+  return { kind: 'verified', receipt: summary(), transfer: matchingTransfers[0] }
+}
+
+export function classifyArcReceiptLookupError(hash: Hash, error: unknown): ArcReceiptVerification {
+  if (error instanceof TransactionReceiptNotFoundError) {
+    return { kind: 'pending', hash, chainId: ARC_TESTNET_CHAIN_ID }
+  }
+  return { kind: 'unavailable', hash, chainId: ARC_TESTNET_CHAIN_ID }
 }
 
 export function nativeGasUnitsToUsdc(nativeUnits: bigint): string {
@@ -285,6 +409,50 @@ export class ArcAdapter implements ChainAdapter {
       effectiveGasPrice: receipt.effectiveGasPrice.toString(),
       feeUsdc: nativeGasUnitsToUsdc(feeNativeUnits),
     }
+  }
+
+  async verifyUsdcTransferReceipt(
+    hash: Hash,
+    expectation: ArcUsdcTransferExpectation,
+  ): Promise<ArcReceiptVerification> {
+    const config = this.requireExecutionConfig()
+    const client = createPublicClient({ chain: arcTestnet, transport: http(config.rpcUrl) })
+    let connectedChainId: number
+    try {
+      connectedChainId = await client.getChainId()
+    } catch {
+      return classifyArcReceiptLookupError(hash, new Error('provider unavailable'))
+    }
+    if (connectedChainId !== ARC_TESTNET_CHAIN_ID) {
+      return verifyArcUsdcReceiptEvidence({
+        requestedHash: hash,
+        chainId: connectedChainId,
+        receiptHash: hash,
+        receiptStatus: 'success',
+        blockNumber: 0n,
+        gasUsed: 0n,
+        effectiveGasPrice: 0n,
+        logs: [],
+        expectation,
+      })
+    }
+    let receipt
+    try {
+      receipt = await client.getTransactionReceipt({ hash })
+    } catch (error) {
+      return classifyArcReceiptLookupError(hash, error)
+    }
+    return verifyArcUsdcReceiptEvidence({
+      requestedHash: hash,
+      chainId: connectedChainId,
+      receiptHash: receipt.transactionHash,
+      receiptStatus: receipt.status,
+      blockNumber: receipt.blockNumber,
+      gasUsed: receipt.gasUsed,
+      effectiveGasPrice: receipt.effectiveGasPrice,
+      logs: receipt.logs,
+      expectation,
+    })
   }
 }
 

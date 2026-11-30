@@ -8,6 +8,7 @@ import { Sidebar, MobileNav } from '@/components/layout/Navigation'
 import { useTheme } from '@/hooks/useTheme'
 import { useAuth } from '@/lib/auth'
 import Login from '@/pages/Login'
+import Landing     from '@/pages/Landing'
 
 // Pages
 import Dashboard   from '@/pages/Dashboard'
@@ -60,11 +61,24 @@ export default function App() {
   return (
     <BrowserRouter>
       <Routes>
+        <Route path="/" element={<Landing />} />
         <Route path="/login" element={<Login />} />
+        <Route path="/signup" element={<Navigate to="/login" replace />} />
         <Route path="/demo" element={<PublicTask />} />
         <Route path="*" element={loading ? <div className="min-h-screen" style={{ background: 'var(--bg)' }} /> : user ? <AppShell><Routes>
           <Route path="/"               element={<Navigate to="/dashboard" replace />} />
           <Route path="/dashboard"      element={<Dashboard />} />
+          <Route path="/dashboard/plans" element={<Plans />} />
+          <Route path="/dashboard/plans/new" element={<PlanNew />} />
+          <Route path="/dashboard/plans/:id" element={<PlanDetail />} />
+          <Route path="/dashboard/tasks" element={<Tasks />} />
+          <Route path="/dashboard/tasks/:id" element={<TaskDetail />} />
+          <Route path="/dashboard/agents" element={<Agents />} />
+          <Route path="/dashboard/agents/:id" element={<AgentDetail />} />
+          <Route path="/dashboard/spending" element={<Spending />} />
+          <Route path="/dashboard/analytics" element={<Analytics />} />
+          <Route path="/dashboard/developer" element={<Developer />} />
+          <Route path="/dashboard/settings" element={<Settings />} />
           <Route path="/plans"          element={<Plans />} />
           <Route path="/plans/new"      element={<PlanNew />} />
           <Route path="/plans/:id"      element={<PlanDetail />} />

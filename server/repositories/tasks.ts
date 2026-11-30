@@ -177,6 +177,8 @@ export class TaskRepository {
               updated_at = NOW()
         WHERE t.id = $1
           AND t.currency = 'USDC'
+          AND t.spending_mode = 'guarded'
+          AND t.lifecycle_status IN ('planned', 'budgeted', 'executing', 'tracked')
           AND EXISTS (SELECT 1 FROM agents AS a WHERE a.id = t.agent_id AND a.user_id = $2)
           AND t.current_spend + t.reserved_spend + $3 <= t.budget
        RETURNING ${taskReturningColumns}`,

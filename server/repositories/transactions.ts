@@ -3,6 +3,7 @@ import type { ExecutionMode, Queryable, TransactionRecord } from './types'
 
 interface TransactionRow extends QueryResultRow {
   id: string
+  user_id?: string
   task_id: string
   tx_hash: string | null
   network: 'arc-testnet'
@@ -69,6 +70,27 @@ export class TransactionRepository {
       [transactionId, userId],
     )
     return result.rows[0] ? mapTransaction(result.rows[0]) : null
+  }
+
+  async findByIdForUserForUpdate(
+    transactionId: string,
+    userId: string,
+  ): Promise<(TransactionRecord & { userId: string }) | null> {
+    const result = await this.db.query<TransactionRow>(
+      `SELECT tr.id, tr.task_id, a.user_id AS user_id, tr.tx_hash, tr.network, tr.from_addr,
+              tr.to_addr, tr.value, tr.currency, tr.gas_usdc, tr.status,
+              tr.block_number, tr.confirmed_at, tr.created_at,
+              tr.execution_mode, tr.idempotency_key
+         FROM transactions AS tr
+         INNER JOIN tasks AS t ON t.id = tr.task_id
+         INNER JOIN agents AS a ON a.id = t.agent_id
+        WHERE tr.id = $1 AND a.user_id = $2
+        LIMIT 1
+        FOR UPDATE OF tr` ,
+      [transactionId, userId],
+    )
+    const row = result.rows[0]
+    return row && row.user_id ? { ...mapTransaction(row), userId: row.user_id } : null
   }
 
   async listForTask(taskId: string, userId: string): Promise<TransactionRecord[]> {

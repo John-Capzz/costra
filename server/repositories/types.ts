@@ -3,6 +3,11 @@ import type { Pool, QueryResult, QueryResultRow } from 'pg'
 /** Database-facing query boundary used by focused repositories. */
 export type Queryable = Pick<Pool, 'query'>
 export type DatabasePool = Queryable & Pick<Pool, 'connect'>
+/** A client handed out only by withDatabaseTransaction(). */
+export type TransactionClient = {
+  query<T extends QueryResultRow = QueryResultRow>(text: string, values?: readonly unknown[]): Promise<QueryResult<T>>
+  readonly __costraTransactionClient: unique symbol
+}
 export type Query<T extends QueryResultRow> = (
   text: string,
   values?: readonly unknown[],
@@ -105,6 +110,39 @@ export interface ExecutionRequestRecord {
   txHash: string | null
   createdAt: Date
   updatedAt: Date
+}
+
+export type ExecutionSubmissionAttemptStatus =
+  | 'prepared'
+  | 'broadcast_unknown'
+  | 'submitted'
+  | 'pending'
+  | 'confirmed'
+  | 'reverted'
+  | 'failed'
+  | 'manual_review'
+
+export interface ExecutionSubmissionAttemptRecord {
+  id: string
+  executionRequestId: string
+  userId: string
+  taskId: string
+  chainId: number
+  tokenAddress: string
+  senderAddress: string
+  destinationAddress: string
+  amountBaseUnits: string
+  reservedAmount: Money
+  nonce: string | null
+  intentHash: string
+  txHash: string | null
+  status: ExecutionSubmissionAttemptStatus
+  lastError: string | null
+  recoveryMetadata: Record<string, unknown> | null
+  createdAt: Date
+  updatedAt: Date
+  broadcastAt: Date | null
+  resolvedAt: Date | null
 }
 
 export interface ExecutionEventRecord {

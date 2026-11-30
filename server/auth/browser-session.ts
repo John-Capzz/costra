@@ -14,7 +14,7 @@ const SESSION_BYTES = 32
 export interface BrowserSessionRecord {
   id: string
   userId: string
-  email: string
+  email: string | null
   name: string | null
   expiresAt: Date
   revokedAt: Date | null
@@ -25,7 +25,7 @@ export interface BrowserSessionStore {
   findSessionByTokenHash(tokenHash: string, now: Date): Promise<BrowserSessionRecord | null>
   createSession(input: { userId: string; tokenHash: string; csrfToken: string; expiresAt: Date; userAgent?: string; ipAddress?: string }): Promise<{ id: string; expiresAt: Date }>
   revokeSession(sessionId: string, revokedAt: Date): Promise<void>
-  findUserPassword(email: string): Promise<{ id: string; email: string; name: string | null; passwordHash: string | null } | null>
+  findUserPassword(email: string): Promise<{ id: string; email: string | null; name: string | null; passwordHash: string | null } | null>
 }
 
 export function hashSessionToken(token: string): string {
@@ -80,7 +80,7 @@ export function buildBrowserPrincipal(record: BrowserSessionRecord, authenticate
     authMethod: 'browser_session',
     sessionId: record.id,
     userId: record.userId,
-    email: record.email,
+    email: record.email ?? undefined,
     name: record.name,
     authenticatedAt,
   }

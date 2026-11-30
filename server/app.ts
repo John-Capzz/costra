@@ -56,10 +56,16 @@ export function createApp(options: AppOptions = {}) {
   })
 
   const auth = options.auth ?? authMiddleware
-  app.use('/api/v1/auth', createAuthRouter(auth, options.browserSessionStore ?? createPostgresBrowserSessionStore({ pool: options.db })))
+  // The entire auth router is mounted before the protected /api/v1 router.
+  // Circle onboarding endpoints are intentionally public; only /csrf, /me,
+  // and /logout apply authentication inside the auth router.
+  app.use('/api/v1/auth', createAuthRouter(auth, options.browserSessionStore ?? createPostgresBrowserSessionStore({ pool: options.db }), options.db))
   app.use('/api/v1/public', createPublicDemoRouter(options.db))
 
   const v1 = express.Router()
+  // Auth routes are handled by the public auth mount above. Never let an
+  // unmatched auth path fall through into the protected v1 middleware.
+  v1.use('/auth', (_req, _res, next) => next('router'))
   v1.use(auth)
   v1.use(csrfProtection)
   v1.use((req, _res, next) => {
