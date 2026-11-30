@@ -29,7 +29,7 @@
 |---|---|---|---|---|
 | 0 | Truthful baseline & repository hygiene | 🔄 (work committed; demo gate and doc drift remain) | — | No |
 | 1 | Execution safety & settlement foundation | 🟨 (mostly done) | 0 | No |
-| 2 | **Core task loop: lifecycle, guarded tasks, deterministic local agent worker** ← *current* | 🟨 implemented and unit-tested; PG acceptance run pending | 0, (1) | No |
+| 2 | **Core task loop: lifecycle, guarded tasks, deterministic local agent worker** ← *current* | 🟨 implemented, unit + PostgreSQL-tested (CI); browser walk-through pending | 0, (1) | No |
 | 3 | Task progress, results & complete user journey | ⬜ | 2 | No |
 | 4 | Budget enforcement across controlled spending | ⬜ | 2 | No |
 | 5 | Controlled live Arc Testnet validation | ⛔ owner authorization + funded testnet key | 1, 2, 4 | Testnet only |
@@ -183,9 +183,9 @@ This phase connects the product's existing pieces into the core promise, safely 
 | Reconciliation | `server/services/reconciliation.ts` |
 | Agent work structure to copy (not its payment code) | Groq demo flow in `server/services/public-demo-agent.ts` |
 
-**Status:** 🟨 Implemented and unit-tested (2026-11-30, branch `phase2-core-task-loop`). **The PostgreSQL acceptance test is written but not yet run.** This phase is **not complete** until it passes.
+**Status:** 🟨 Implemented, unit-tested and **PostgreSQL-tested in CI** (2026-11-30, branch `phase2-core-task-loop`, PR #1, run `46470484421`). It is complete once the browser walk-through is done.
 
-**Implemented** (unit-tested; PG scenarios pending):
+**Implemented** (unit-tested and CI-PostgreSQL-tested):
 - [x] Guarded task creation: `spendingMode` on `POST /tasks` (default `observe`; `guarded` requires `planId`), with a selector in PlanDetail.
 - [x] Lifecycle wired through the existing `transitionTask`. No second state machine.
   - `POST /tasks/:id/approve`: planned→budgeted
@@ -207,7 +207,7 @@ This phase connects the product's existing pieces into the core promise, safely 
 - [x] TaskDetail shows lifecycle progress (polling every 3 seconds while running), the approve action and the result.
 
 **Remaining:**
-- [ ] **Run `tests/integration/task-loop-postgres.test.ts` against a disposable PostgreSQL**, plus the fixed `phase4-guarded-postgres`. It has 10 scenarios:
+- [x] **PostgreSQL acceptance passed in CI** on PostgreSQL 16 (PR #1, run `46470484421`, 2026-11-30). All 10 scenarios in `tests/integration/task-loop-postgres.test.ts` passed, plus `phase4-guarded-postgres`. Totals: 282 pass, 0 fail, 14 opt-in skips. The scenarios cover:
   - happy path with idempotent re-run;
   - worker discovery;
   - concurrent claim;
@@ -219,7 +219,7 @@ This phase connects the product's existing pieces into the core promise, safely 
   - pending then resume;
   - API create/approve.
 
-  This could not run in the 2026-11-30 session (Docker engine down; starting a local PostgreSQL was not permitted). CI runs it automatically when the branch is pushed.
+  The first CI run (`46469856149`) found a real bug, fixed in `8e08ac3`: `gas_usdc` is `NUMERIC(18,8)`, and the worker's payment event rejected its 8-decimal value. The same run exposed a stale migration-list assertion, also fixed.
 - [ ] Browser walk-through of plan → guarded task → approve → worker → reconciled result.
 - [ ] ⛔ Replace the public demo payment with the guarded path, or disable it. This is still an owner decision (Phase 0).
 
