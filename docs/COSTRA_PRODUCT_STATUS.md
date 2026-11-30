@@ -3,8 +3,9 @@
 > **Purpose.** This is the single source of truth for *what COSTRA is* and *what actually works today*.
 > It separates code that exists from behavior that has been verified.
 >
-> **Last reconciled:** 2026-11-30, against branch `main` @ `005bd29` **plus a large uncommitted working tree** (see §2.1).
-> **Method:** I read the source, migrations, tests, existing docs and git history. **I did not run any tests for this reconciliation** (see §8.1 for why).
+> **Last reconciled:** 2026-11-30, against branch `phase2-core-task-loop` (all earlier uncommitted work is now committed; see §2.1).
+> **Method:** I read the source, migrations, tests, existing docs and git history. The unit suite was later run with `bun --no-env-file test`. PostgreSQL suites were **not** run locally (no disposable database was available in this session).
+> **Phase 2 update (2026-11-30):** guarded tasks, lifecycle wiring and a deterministic local worker were added (§3.8, §3.13). They are unit-tested; the PostgreSQL scenarios are written but not yet run.
 >
 > Companion documents: [`COSTRA_PROGRESS.md`](COSTRA_PROGRESS.md) (start here) · [`COSTRA_MASTER_ROADMAP.md`](COSTRA_MASTER_ROADMAP.md) (plan).
 
@@ -73,18 +74,22 @@ The vault and EIP-712 parts of the vision **change V1's "not a custody product" 
 | Area | Reality |
 |---|---|
 | Planning | Works. Plans are persisted, but line items come from a **hard-coded simulated estimator** |
-| Tasks | Created from approved plans and persisted. Lifecycle state machine exists but is **not wired** to routes/events |
-| Agent work | **None** for signed-in users. Public demo + CLI script only |
-| Spending tracking | Works (events increase `current_spend`). **Observe-only:** no budget check on events |
-| Guarded execution | Implemented and heavily unit-tested, settlement PostgreSQL-verified. **Unreachable via API/UI** (no guarded task can be created) |
+| Tasks | Created from approved plans, as **observe or guarded** (Phase 2). Lifecycle is wired: approve → budgeted → executing → tracked → reconciled |
+| Agent work | **Deterministic local worker** (`bun run worker:local`) runs approved guarded tasks with an offline scripted agent and the **simulated** chain adapter. No real LLM agent for signed-in users yet. Public demo + CLI script unchanged |
+| Spending tracking | Works (events increase `current_spend`). Observe-mode events are not budget-checked. The worker blocks a guarded task whose recorded spend exceeds its budget |
+| Guarded execution | Reachable through guarded tasks (API, UI form, worker). Heavily unit-tested; settlement PostgreSQL-verified; worker loop PG test written, not yet run |
 | Live blockchain | Code exists. **No recorded, verifiable live Arc Testnet transaction** in the repo (see §7.3) |
 | Vault / EIP-712 | **Absent** (one orphan test references a non-existent module) |
 | Settings | Theme only. Every other control is a non-persisted no-op |
 | Analytics | Partially live. Two charts hard-wired empty, reconciliation history a placeholder |
 
-### 2.1 Repository state warning
+### 2.1 Repository state (resolved 2026-11-30)
 
-A large share of the most important recent work is **uncommitted** on `main`. That includes:
+The work described below was committed on branch `phase2-core-task-loop` (commit `42a2ef7`), not yet merged to `main`. Two files were deliberately left untracked:
+- `costra-constraint-inspection.tmp.mjs`, a scratch script;
+- `tests/integration/vault-owner-proof-concurrency.test.ts`, the orphan test (it fails at import).
+
+Original note: a large share of the most important recent work was **uncommitted** on `main`. That includes:
 - Phase 6.10 durable submission attempts;
 - execution intent;
 - receipt-verified settlement;
@@ -229,14 +234,24 @@ Notes:
 ### 3.8 Tasks
 
 **Creation:**
-- `POST /tasks` creates a task from an approved plan (from the PlanDetail page).
-- It **always sets `spending_mode='observe'`** (`server/routes/tasks.ts:46`).
+- `POST /tasks` creates a task, typically from an approved plan via the PlanDetail page.
+- `spendingMode` is accepted as `observe` (default, backward-compatible) or `guarded`. A guarded task requires a `planId`.
+- PlanDetail offers the choice and defaults to guarded.
 
-**Lifecycle:**
-- `server/services/task-lifecycle.ts` defines `transitionTask` with planned→budgeted→executing→tracked→reconciled, plus →failed or →blocked from any non-final state.
-- Nothing calls it except tests.
-- Posting `TASK_EXECUTING` or `TASK_RECONCILED` events **does not change `lifecycle_status`**.
-- The only state transition reached in production code is → `blocked` on a confirmed overrun (§5).
+**Lifecycle** (`transitionTask` in `server/services/task-lifecycle.ts`; planned→budgeted→executing→tracked→reconciled, plus →failed or →blocked from any non-final state). The wiring is:
+
+| Transition | Triggered by |
+|---|---|
+| planned→budgeted | `POST /tasks/:id/approve`: guarded task, linked plan approved, owner only (TaskDetail button) |
+| budgeted→executing | Local worker claims the task (conditional update; one worker wins) |
+| executing→tracked | Worker, after the agent finishes and the result is written |
+| tracked→reconciled | Worker, after `persistReconciliation`; `POST /tasks/:id/reconcile` also advances a tracked task |
+| →blocked | Settlement overrun (existing); worker when recorded spend exceeds the budget or a payment reservation does not fit |
+| →failed | Worker on a reverted payment or an agent error |
+
+- Posting `TASK_*` events through `POST /tasks/:id/events` still **does not** change `lifecycle_status`. Those events remain plain observations.
+- A guarded task in a final state (blocked, failed, reconciled) rejects new cost-bearing events (`server/services/task-events.ts`, row-locked).
+- `POST /tasks/:id/reconcile` refuses guarded tasks that are budgeted or executing.
 
 **Other task operations:**
 - Results: `PATCH /tasks/:id/result` stores text in `tasks.result`, shown in the task payload. The authenticated UI never sets it.
@@ -292,7 +307,38 @@ The code is `server/services/arc-execution.ts`, `server/services/execution-inten
 
 ### 3.13 Workers
 
-**None.** There is no queue, cron, poller, receipt monitor, reconciliation worker or agent worker.
+**Local task worker (Phase 2).** It is made of three parts:
+- `server/workers/task-worker.ts`: the worker loop;
+- `server/agents/` (`AgentRunner` contract, `DeterministicAgent`): the agent;
+- `server/services/simulated-arc-adapter.ts`: the simulated chain adapter.
+
+It is run with `bun run worker:local` (`scripts/task-worker.ts`).
+
+**How it works:**
+- It scans budgeted guarded tasks, plus executing or tracked tasks idle for more than 5 minutes, which it resumes.
+- It claims a task through the lifecycle's conditional update.
+- It runs the agent through an `AgentContext`:
+  - `recordCost` → `recordTaskEvent`;
+  - `pay` → `executeArcUsdcTransfer` then `trackArcUsdcTransaction`.
+- It appends a `SERVICE_PAYMENT` event carrying the settled cost (without incrementing spend again), writes the result, reconciles and finishes.
+
+**Safety:**
+- Every step uses the idempotency key `worker:<taskId>:<step>`.
+- An ambiguous submission or a pending receipt **pauses** the task: the reservation stays held, nothing is resubmitted and the lifecycle is unchanged.
+- A reverted payment → failed. An overrun → blocked.
+
+**Simulated adapter:**
+- It never signs or broadcasts, and refuses to construct when `COSTRA_ENV` is staging or production.
+- Its transactions are persisted with `execution_mode='simulated'`.
+- The worker script cannot construct the live `ArcAdapter`.
+
+**Limits:**
+- Single-worker resume is assumed: two workers resuming the *same* stale task are safe thanks to idempotency, but wasteful.
+- Paused tasks are retried every stale interval; they need operator recovery (roadmap Phase 1) to finish.
+- Non-chain costs are observed, not pre-reserved (roadmap Phase 4).
+
+**Still absent:** queue/cron infrastructure, a background receipt monitor for UI-submitted executions, and a real LLM agent behind `AgentRunner`.
+`reconcileConfirmedTransaction` and the migration-0017 recoverable index remain unused.
 
 Some related pieces exist but are never invoked:
 - `reconcileConfirmedTransaction` (`server/services/reconciliation.ts`);
@@ -348,11 +394,14 @@ Some related pieces exist but are never invoked:
 | Budget policies (per_task, agent) at plan time | B | `phase3-plan-persistence.ts:60-70`, `budget-persistence.ts` | Unit | Policy CRUD API/UI |
 | Budget policies (per_transaction, daily, service) | G (defined, never enforced) | `src/lib/budget-engine.ts` | — | Enforce at spend time |
 | Stateless budget check | A | `POST /budget/check` | Unit | Should read persisted state |
-| Task creation from plan | B, C, E | `POST /tasks`; `PlanDetail.tsx` | CI-PG | Choose spending mode (always observe today) |
-| Task lifecycle state machine | F (exists, not wired) | `services/task-lifecycle.ts`; `tests/step2_5` | Unit + CI-PG | Wire to routes/events/worker |
+| Task creation from plan (observe / guarded) | B, C (observe), E | `POST /tasks`; `PlanDetail.tsx` mode selector; `tests/task-loop.test.ts` | Unit; guarded API path in `integration/task-loop-postgres` (**written, not yet run**) | Run PG suite |
+| Task budget approval | A, E | `POST /tasks/:id/approve`; TaskDetail button | PG test written, not run | Run PG suite |
+| Task lifecycle state machine | A (wired via approve/worker/reconcile), B | `services/task-lifecycle.ts`, `workers/task-worker.ts`; `tests/step2_5` | Unit + CI-PG (machine); wiring PG test not yet run | Run PG suite; cancel/stop (Phase 3) |
+| Deterministic local agent worker | B | `server/workers/task-worker.ts`, `server/agents/*`, `scripts/task-worker.ts`; `tests/task-loop.test.ts` | Unit; 9 PG scenarios written (happy, idempotent re-run, concurrency, 3 block paths, ambiguous, reverted, pending→resume), **not yet run** | Run PG suite; real LLM agent behind `AgentRunner` |
+| Simulated Arc adapter | B | `server/services/simulated-arc-adapter.ts` | Unit | — |
 | Spend event recording (observe) | B, C | `services/task-events.ts`; `tests/step2_7`, `phase2-postgres` | CI-PG | — |
 | Budget enforcement on spend events | G | `task-events.ts` (no check) | — | Phase 4 |
-| Task results | A | `PATCH /tasks/:id/result`; migration 0012 | — | UI display/entry; produced by worker |
+| Task results | A, E (display) | `PATCH /tasks/:id/result`; migration 0012; produced by the worker; shown on TaskDetail | PG test written, not run | — |
 | Reconciliation | B, C (API), F (UI) | `services/reconciliation.ts`; `tests/step2_6`, `step4_4`, `phase4-reconciliation-postgres` | CI-PG | UI trigger; history; auto-reconcile |
 | Guarded execution: reservation + idempotency | B, C | `arc-execution.ts`, `tasks.ts:173`; `tests/step4_3`, `step4_6`, `phase4-guarded-postgres` | CI-PG | Reachability (guarded tasks) |
 | Canonical execution intent hash | B | `services/execution-intent.ts`; `tests/step6_10_3` | Unit | — |
@@ -361,12 +410,12 @@ Some related pieces exist but are never invoked:
 | Strict receipt verification | B | `arc-adapter.ts:414-456`; `tests/step4_3_1` | Unit (mocked RPC) | Live verification |
 | Receipt-verified atomic settlement | B, C | `arc-execution.ts:207-386`; `tests/step6_10_4`, `integration/arc-settlement-postgres` | Opt-in PG run passed, developer-reported (§6.2) | Reverted / overrun / concurrency PG scenarios |
 | Overrun → `blocked` + SPEND_BLOCKED | B | `arc-execution.ts:327-367` | Unit | PG scenario; enforcement on non-execution paths |
-| Controlled UI execution form | A, E (unreachable in practice) | `TaskDetail.tsx:214-245` | — | Needs guarded tasks |
+| Controlled UI execution form | A, E (guarded tasks; needs live Arc config) | `TaskDetail.tsx`; persisted executions listed via `GET /tasks/:id/executions`, so tracking survives reload | — | Live validation (Phase 5) |
 | Live Arc Testnet payment | F, **D not evidenced** | `arc-adapter.ts:373`; `integration/arc-testnet-smoke` (opt-in); `docs/phase6-2-verification.md` = blocked | No tx hash or run record in repo | Phase 5 |
 | Public demo agent (Groq + live payment) | A, E (unauthenticated) | `routes/public-demo.ts`, `services/public-demo-agent.ts`, `pages/PublicTask.tsx` | — | **Security review** (§7.2) |
 | CLI demo agent | A | `scripts/demo-agent.ts` | — | Same bypass issues |
-| Agent runtime / worker for signed-in users | G | — | — | Phase 2 |
-| Background receipt/recovery worker | G | — | — | Phases 1/2 |
+| Real (LLM) agent runtime for signed-in users | G | `AgentRunner` seam exists | — | Plug a real agent into the worker after Phase 4 enforcement |
+| Background receipt/recovery worker | F (worker resumes its own paused tasks; no operator recovery) | `workers/task-worker.ts` | — | Phase 1 recovery tooling |
 | Spending page | A, E | `pages/Spending.tsx` | — | By-agent breakdown; correct average |
 | Analytics | F | `pages/Analytics.tsx` (empty charts) | `tests/step5_5` (contract) | Phase 11 |
 | Settings | F (theme only) | `pages/Settings.tsx`, `hooks/useTheme.ts` | — | Phase 11 |
@@ -462,9 +511,9 @@ Only the verified-success scenario exists. The reverted, overrun→blocked, conc
 
 ### 7.1 Product gaps
 
-- **No agent runtime for signed-in users.** Approving a task does not cause any work to happen.
-- **Guarded execution is unreachable.** `POST /tasks` hard-codes `observe`, and no other API/UI path creates a guarded task.
-- **Lifecycle not wired.** Tasks remain `planned` forever unless they are blocked.
+- **The worker's agent is a deterministic simulation.** Approving a guarded task now runs the full loop through the local worker, but no real LLM agent exists for signed-in users, and the worker must be started separately (`bun run worker:local`).
+- **The Phase 2 PostgreSQL scenarios have not been run yet.** Guarded tasks, lifecycle wiring and the worker are unit-tested only, until `tests/integration/task-loop-postgres.test.ts` runs against a disposable database or in CI.
+- **Spending double-counts overruns.** The settlement path's `SPEND_BLOCKED` event carries the overrun as `cost`. Because `/spending` sums event costs, an overrun appears twice there; `current_spend` is correct. The worker's own block events carry no cost. UI-submitted executions write no settled-cost event, so they are missing from `/spending`. (Pre-existing; fix in Phase 11.)
 - **Observe-only spending.** Events never check budget. per_transaction, daily and service policies are never enforced, and no API creates policies.
 - **Estimation is simulated.** Line items come from fixed, hard-coded providers and prices.
 - **Settings are no-ops** except the theme.
@@ -507,9 +556,9 @@ These were **recorded, not edited**, during this documentation task.
 
 ### 8.1 Do not run a bare `bun test` in this checkout
 
-`.env` contains a live Arc key and `RUN_ARC_TESTNET_SMOKE`, and Bun auto-loads `.env`. Two safe options:
-- Run with an explicit clean env file, after confirming the flag works on your Bun version: `bun test --env-file=./.env.test tests/step*.test.ts`, where `.env.test` contains no Arc keys and no `RUN_*` flags.
-- Or temporarily remove or rename the `RUN_ARC_TESTNET_SMOKE` and `ARC_TESTNET_*` entries from `.env` before testing.
+`.env` contains a live Arc key and `RUN_ARC_TESTNET_SMOKE`, and Bun auto-loads `.env`.
+
+**Use `COSTRA_ENV=test bun --no-env-file test`.** This was verified on Bun 1.4.2 on 2026-11-30: with the flag, no Arc, Groq or database variable from `.env` reaches the test process. To include the PostgreSQL suites, add `DATABASE_URL` for a **disposable** database explicitly on the command line.
 
 ### 8.2 Unit / contract tests (no DB, no chain)
 
@@ -548,6 +597,14 @@ The harness refuses non-loopback hosts and any database not named `costra_settle
 Behavior with those variables unset:
 - Controlled execution fails closed with "unavailable".
 - `/demo` throws, and no funds move.
+
+**To run the full loop locally:**
+1. On an approved plan, create a task with spending mode **Guarded**.
+2. Click **Approve budget and queue agent**.
+3. In another terminal, against the same local DB, run `bun run worker:local` (or `bun run worker:local -- --once`).
+4. The task moves to reconciled with a result.
+
+To exercise failure paths, set `COSTRA_WORKER_SIM_OUTCOME=reverted|pending|submit-ambiguous`. The worker uses only the simulated adapter and refuses staging/production.
 
 ### 8.5 Never without explicit owner authorization
 

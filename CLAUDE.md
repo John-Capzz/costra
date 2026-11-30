@@ -17,9 +17,9 @@ Together these hold the current product truth and the development plan. `AGENTS.
   - `bun run demo:agent`
   - `POST /executions` or `/demo` with Arc configured
   - the deploy scripts
-- **Do not run a bare `bun test` in this checkout.** Bun auto-loads `.env`, which contains a live Arc Testnet key and `RUN_ARC_TESTNET_SMOKE`. Use a clean env; see Product Status §8.
+- **Do not run a bare `bun test` in this checkout.** Bun auto-loads `.env`, which contains a live Arc Testnet key and `RUN_ARC_TESTNET_SMOKE`. Use `COSTRA_ENV=test bun --no-env-file test`; see Product Status §8.
 - Run migrations and integration tests only against **disposable** databases. Never touch shared or production DB records.
-- Never reset, clean or stash the working tree, or delete untracked files. A lot of important work is uncommitted.
+- Never reset, clean or stash the working tree, or delete untracked files without asking.
 - Preserve the execution-safety decisions in Product Status §5:
   - no release or resubmit on an ambiguous submission;
   - never clamp actual spend;
@@ -47,4 +47,6 @@ Together these hold the current product truth and the development plan. `AGENTS.
 bun run dev | bun run server          # frontend :5173, API :3001
 bun run typecheck:all && bun run lint:check
 bun run db:migrate                    # disposable/local DB only
+bun run worker:local [-- --once]      # local task worker: deterministic agent + simulated chain only
+COSTRA_ENV=test bun --no-env-file test
 ```

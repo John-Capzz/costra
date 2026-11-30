@@ -224,7 +224,10 @@ export interface ValidatedTaskBody {
   budget: string
   estimated: string
   planId?: string
+  spendingMode: 'observe' | 'guarded'
 }
+
+export const SUPPORTED_SPENDING_MODES = ['observe', 'guarded'] as const
 
 export function validateTaskBody(value: unknown): ValidatedTaskBody {
   const body = bodyRecord(value)
@@ -236,6 +239,8 @@ export function validateTaskBody(value: unknown): ValidatedTaskBody {
     budget: parseMoneyString(body.budget, 'budget'),
     estimated: body.estimated === undefined ? '0' : parseMoneyString(body.estimated, 'estimated'),
     planId: optionalString(body.planId, 'planId', 128),
+    // Observe stays the default so existing SDK/API clients keep their behavior.
+    spendingMode: optionalEnum(body.spendingMode, 'spendingMode', SUPPORTED_SPENDING_MODES) ?? 'observe',
   }
 }
 

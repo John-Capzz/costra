@@ -18,6 +18,20 @@ import type { TaskStatus } from '@/types'
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import { Money } from '@/lib/money'
 
+type LifecycleStatus = TaskApiRecord['lifecycleStatus']
+
+const RUNNING_LIFECYCLE: ReadonlySet<LifecycleStatus> = new Set(['budgeted', 'executing', 'tracked'])
+
+const LIFECYCLE_COPY: Record<LifecycleStatus, { label: string; detail: string; variant: 'success' | 'info' | 'danger' | 'warning' | 'muted' }> = {
+  planned:    { label: 'Awaiting budget approval', detail: 'Approve the budget to queue this task for the agent.', variant: 'muted' },
+  budgeted:   { label: 'Queued', detail: 'Waiting for the local task worker to pick up this task.', variant: 'warning' },
+  executing:  { label: 'Agent working', detail: 'The agent is performing the task. Costs and payments appear in the timeline.', variant: 'info' },
+  tracked:    { label: 'Work complete', detail: 'Reconciling planned against actual spend.', variant: 'info' },
+  reconciled: { label: 'Reconciled', detail: 'The task is complete and its spend is reconciled.', variant: 'success' },
+  failed:     { label: 'Failed', detail: 'The task stopped. See the timeline for the reason.', variant: 'danger' },
+  blocked:    { label: 'Blocked', detail: 'Spending reached the budget limit. No further COSTRA-controlled spend is allowed.', variant: 'danger' },
+}
+
 const STATUS_VARIANT: Record<TaskStatus, 'success' | 'info' | 'danger' | 'warning' | 'muted'> = {
   completed: 'success',
   executing: 'info',
@@ -40,6 +54,10 @@ export default function TaskDetail() {
   const [executionError, setExecutionError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
+  const [executions, setExecutions] = useState<ExecutionApiRecord[]>([])
+  const [approving, setApproving] = useState(false)
+  const [reloadToken, setReloadToken] = useState(0)
+
   useEffect(() => {
     if (!id) return
     let active = true
@@ -50,6 +68,9 @@ export default function TaskDetail() {
         void costraApi.getTaskTransactions(result.id)
           .then((response) => { if (active) setTransactions(response.transactions) })
           .catch(() => undefined)
+        void costraApi.getTaskExecutions(result.id)
+          .then((response) => { if (active) setExecutions(response.executions) })
+          .catch(() => undefined)
         if (result.planId) {
           void costraApi.getPlanReconciliation(result.planId)
             .then((record) => { if (active) setReconciliation(record) })
@@ -58,7 +79,15 @@ export default function TaskDetail() {
       })
       .catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : 'Task could not be loaded.') })
     return () => { active = false }
-  }, [id])
+  }, [id, reloadToken])
+
+  // Poll while the agent worker owns the task.
+  const running = task ? RUNNING_LIFECYCLE.has(task.lifecycleStatus) : false
+  useEffect(() => {
+    if (!running) return
+    const timer = setInterval(() => setReloadToken((value) => value + 1), 3000)
+    return () => clearInterval(timer)
+  }, [running])
 
   if (!task && !error) return <LoadingSpinner className="mx-auto my-24" />
   if (!task) {
@@ -120,17 +149,31 @@ export default function TaskDetail() {
     }
   }
 
-  async function trackControlledExecution() {
-    if (!execution?.executionId) return
+  async function approveTaskBudget() {
+    setApproving(true)
+    setExecutionError(null)
+    try {
+      setTask(await costraApi.approveTask(currentTask.id))
+      setReloadToken((value) => value + 1)
+    } catch (reason) {
+      setExecutionError(reason instanceof Error ? reason.message : 'The task budget could not be approved.')
+    } finally {
+      setApproving(false)
+    }
+  }
+
+  async function trackControlledExecution(executionId = execution?.executionId ?? execution?.id) {
+    if (!executionId) return
     setExecutionBusy(true)
     setExecutionError(null)
     try {
-      const result = await costraApi.trackExecution(execution.executionId)
+      const result = await costraApi.trackExecution(executionId)
       setExecution((current) => current ? { ...current, transaction: result.transaction, status: result.transaction.status === 'success' ? 'confirmed' : result.transaction.status === 'failed' ? 'failed' : current.status } : current)
       setTransactions((current) => [
         ...current.filter((transaction) => transaction.id !== result.transaction.id),
         result.transaction,
       ])
+      setReloadToken((value) => value + 1)
     } catch (reason) {
       setExecutionError(reason instanceof Error ? reason.message : 'The transaction receipt could not be loaded.')
     } finally {
@@ -165,7 +208,7 @@ export default function TaskDetail() {
               }}
             >
               {task.spendingMode === 'guarded' ? <Shield size={10} /> : <Eye size={10} />}
-              {task.spendingMode === 'guarded' ? 'guarded · policy checks only' : 'observe'}
+              {task.spendingMode === 'guarded' ? 'guarded' : 'observe'}
             </span>
           </div>
           <h1 className="display text-xl font-700 text-[var(--ink)] tracking-tight" style={{ fontWeight: 700 }}>
@@ -199,6 +242,33 @@ export default function TaskDetail() {
 
       <Card padding="md" className="mb-5">
         <BudgetBar current={currentSpend} max={budget} state={budgetState} size="md" />
+        {task.reservedSpend && !Money.from(task.reservedSpend).isZero() && (
+          <p className="mt-2 text-[11px] text-[var(--muted)]">{formatUsd(task.reservedSpend)} reserved for in-flight controlled payments.</p>
+        )}
+      </Card>
+
+      {/* Agent run */}
+      <Card padding="md" className="mb-5">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="display text-[14px] font-semibold text-[var(--ink)]">Agent run</h2>
+            <p className="text-[11px] text-[var(--muted)] mt-0.5">{LIFECYCLE_COPY[task.lifecycleStatus].detail}</p>
+          </div>
+          <Badge variant={LIFECYCLE_COPY[task.lifecycleStatus].variant}>{LIFECYCLE_COPY[task.lifecycleStatus].label}</Badge>
+        </div>
+        {task.spendingMode !== 'guarded' ? (
+          <p className="mt-3 text-[12px] text-[var(--muted)]">Observe-mode tasks are run by an external agent that reports spend through the API or SDK.</p>
+        ) : task.lifecycleStatus === 'planned' ? (
+          <button type="button" onClick={() => { void approveTaskBudget() }} disabled={approving} className="mt-3 px-4 py-2 rounded-[var(--radius-md)] text-[12px] font-semibold text-white disabled:opacity-50" style={{ background: 'var(--accent)' }}>
+            {approving ? 'Approving…' : `Approve ${formatUsd(budget)} budget and queue agent`}
+          </button>
+        ) : null}
+        {task.result && (
+          <div className="mt-4 pt-3 border-t border-[var(--border)]">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)] mb-2">Result</p>
+            <pre className="whitespace-pre-wrap break-words text-[12px] leading-relaxed text-[var(--ink)] font-sans">{task.result}</pre>
+          </div>
+        )}
       </Card>
 
       <Card padding="md" className="mb-5">
@@ -238,6 +308,23 @@ export default function TaskDetail() {
           </form>
         )}
         {executionError && <p className="mt-3 text-[12px] text-[var(--danger)]">{executionError}</p>}
+        {executions.length > 0 && (
+          <div className="mt-4 pt-3 border-t border-[var(--border)] space-y-2">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">Persisted executions</p>
+            {executions.map((record) => (
+              <div key={record.id ?? record.idempotencyKey} className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                <span className="text-[var(--muted)]">
+                  <strong className="text-[var(--ink)]">{formatUsd(record.amount)}</strong> · {record.status ?? 'unknown'}
+                  {record.txHash && <span className="mono text-[10px] ml-2 break-all">{record.txHash}</span>}
+                </span>
+                {record.status === 'submitted' && record.id
+                  && transactions.some((transaction) => transaction.txHash === record.txHash && transaction.executionMode === 'real') && (
+                  <button type="button" onClick={() => { void trackControlledExecution(record.id) }} disabled={executionBusy} className="text-[var(--accent-text)] font-semibold">Track receipt</button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
         {execution && (
           <div className="mt-4 pt-3 border-t border-[var(--border)] text-[12px] text-[var(--muted)]">
             <div className="flex items-center justify-between gap-3">

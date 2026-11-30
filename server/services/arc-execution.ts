@@ -21,6 +21,8 @@ export interface ExecuteArcTransferResult {
 }
 
 export type ArcReceiptVerifier = Pick<ArcAdapter, 'verifyUsdcTransferReceipt'>
+/** The submission surface used by the controlled path; implemented by ArcAdapter and the local simulated adapter. */
+export type ArcExecutionSubmitter = Pick<ArcAdapter, 'executionFeeReserveUsdc' | 'getExecutionAddress' | 'submitUsdcTransfer'>
 
 export function buildPersistedArcReceiptExpectation(
   execution: ExecutionRequestRecord,
@@ -68,8 +70,11 @@ function sameReceiptExpectation(
 
 export async function executeArcUsdcTransfer(
   pool: Pick<Pool, 'connect'>,
-  adapter: ArcAdapter,
+  adapter: ArcExecutionSubmitter,
   input: ExecutionRequest,
+  // 'simulated' is used only with the local simulated adapter so persisted
+  // transactions never claim to be real blockchain payments.
+  options: { transactionExecutionMode?: 'real' | 'simulated' } = {},
 ): Promise<ExecuteArcTransferResult> {
   const request = validateExecutionRequest(input)
   if (request.mode !== 'guarded') {
@@ -182,7 +187,8 @@ export async function executeArcUsdcTransfer(
 
       const created = await new TransactionRepository(persistDb).createForTask(request.taskId, request.userId, {
         txHash: validatedHash, fromAddress: senderAddress, toAddress: request.destination,
-        value: request.amount, status: 'pending', executionMode: 'real', idempotencyKey: request.idempotencyKey,
+        value: request.amount, status: 'pending', executionMode: options.transactionExecutionMode ?? 'real',
+        idempotencyKey: request.idempotencyKey,
       })
       if (!created) throw new NotFoundError('Task was not found.')
       const updatedAttempt = await attempts.updateStatusForUser(attempt.id, request.userId, 'submitted', {

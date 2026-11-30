@@ -261,6 +261,7 @@ export interface CreateTaskInput {
   budget: string
   estimated?: string
   planId?: string
+  spendingMode?: 'observe' | 'guarded'
 }
 
 export interface CreateTaskEventInput {
@@ -382,6 +383,14 @@ export class CostraApiClient {
 
   createTask(input: CreateTaskInput): Promise<TaskApiRecord> {
     return this.post('/tasks', input)
+  }
+
+  approveTask(taskId: string): Promise<TaskApiRecord> {
+    return this.post(`/tasks/${encodeURIComponent(taskId)}/approve`, {})
+  }
+
+  getTaskExecutions(taskId: string): Promise<{ executions: ExecutionApiRecord[]; total: number }> {
+    return this.get(`/tasks/${encodeURIComponent(taskId)}/executions`)
   }
 
   recordTaskEvent(taskId: string, input: CreateTaskEventInput): Promise<TaskEventApiRecord> {

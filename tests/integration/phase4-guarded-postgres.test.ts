@@ -41,7 +41,7 @@ integration('Phase 4.5 guarded reservation boundary', () => {
     planId = plan.id
     const task = await new TaskRepository(pool).createForUser(userId, {
       agentId, planId, description: 'Guarded budget reservation', budget: '1.000000', estimated: '0.500000',
-      idempotencyKey: `phase4-task-${randomUUID()}`,
+      spendingMode: 'guarded', idempotencyKey: `phase4-task-${randomUUID()}`,
     })
     if (!task) throw new Error('Expected task')
     taskId = task.id

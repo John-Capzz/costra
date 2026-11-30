@@ -5,6 +5,8 @@ import { TaskRepository } from '../repositories/tasks'
 import type { ExecutionEventRecord, Queryable, TaskRecord } from '../repositories/types'
 import type { Pool } from 'pg'
 
+export const FINAL_LIFECYCLE_STATUSES: ReadonlySet<TaskRecord['lifecycleStatus']> = new Set(['reconciled', 'failed', 'blocked'])
+
 export interface RecordTaskEventInput {
   taskId: string
   userId: string
@@ -27,7 +29,9 @@ export async function recordTaskEvent(
       const db = client as Queryable
       const tasks = new TaskRepository(db)
       const events = new ExecutionEventRepository(db)
-      const task = await tasks.findByIdForUser(input.taskId, input.userId)
+      // Lock the task row so the final-state check below cannot race with a
+      // concurrent settlement that blocks the task.
+      const task = await tasks.findByIdForUserForUpdate(input.taskId, input.userId)
       if (!task) throw new NotFoundError('Task was not found.')
 
       if (input.event.idempotencyKey) {
@@ -43,6 +47,14 @@ export async function recordTaskEvent(
           await client.query('COMMIT')
           return { task, event: existing, duplicate: true }
         }
+      }
+
+      // Guarded tasks that are blocked, failed, or reconciled must not accrue new
+      // COSTRA-controlled spend. Observe-mode tasks keep recording: they report
+      // spending that already happened outside COSTRA, and hiding it would make
+      // the audit trail inaccurate.
+      if (input.event.cost && task.spendingMode === 'guarded' && FINAL_LIFECYCLE_STATUSES.has(task.lifecycleStatus)) {
+        throw new ConflictError(`The guarded task is ${task.lifecycleStatus} and cannot record new spend.`)
       }
 
       const event = await events.appendForTask(input.taskId, input.userId, input.event)

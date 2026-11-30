@@ -27,9 +27,9 @@
 
 | # | Phase | Status | Depends on | Real funds |
 |---|---|---|---|---|
-| 0 | Truthful baseline & repository hygiene | 🔄 | — | No |
+| 0 | Truthful baseline & repository hygiene | 🔄 (work committed; demo gate and doc drift remain) | — | No |
 | 1 | Execution safety & settlement foundation | 🟨 (mostly done) | 0 | No |
-| 2 | **Core task loop: lifecycle, guarded tasks, deterministic local agent worker** ← *recommended next* | ⬜ | 0, (1) | No |
+| 2 | **Core task loop: lifecycle, guarded tasks, deterministic local agent worker** ← *current* | 🟨 implemented and unit-tested; PG acceptance run pending | 0, (1) | No |
 | 3 | Task progress, results & complete user journey | ⬜ | 2 | No |
 | 4 | Budget enforcement across controlled spending | ⬜ | 2 | No |
 | 5 | Controlled live Arc Testnet validation | ⛔ owner authorization + funded testnet key | 1, 2, 4 | Testnet only |
@@ -74,7 +74,10 @@
 - [x] Documentation drift recorded (Product Status §7.3).
 
 **Remaining:**
-- [ ] ⛔ *Owner decision:* commit the uncommitted Phase 6.10/6.11 and auth work. This covers `server/services/execution-intent.ts`, `server/repositories/execution-submission-attempts.ts`, migrations 0013–0017 and the new tests. Remove or ignore `costra-constraint-inspection.tmp.mjs`.
+- [x] Uncommitted Phase 6.10/6.11 and auth work committed (`42a2ef7`, branch `phase2-core-task-loop`, owner-approved 2026-11-30). `costra-constraint-inspection.tmp.mjs` was left untracked.
+- [x] Stale `tests/step5_1.test.ts` fixed (`d1907d9`). It had failed since `11d3469` renamed `VITE_API_BASE_URL`.
+- [x] Safe local test command verified: `COSTRA_ENV=test bun --no-env-file test` keeps `.env` (Arc key, `RUN_ARC_TESTNET_SMOKE`) out of the test process.
+- [ ] Merge `phase2-core-task-loop` into `main` (owner decision).
 - [ ] ⛔ *Owner decision:* gate or disable the unauthenticated public demo (`/api/v1/public/tasks`). It spends testnet USDC outside the guarded path (Product Status §7.2). Minimum option: a feature flag, off by default.
 - [ ] Remove the live-chain test trigger from the default local test environment (`RUN_ARC_TESTNET_SMOKE` in `.env`), or document a clean `.env.test` workflow.
 - [ ] Resolve the orphan `tests/integration/vault-owner-proof-concurrency.test.ts`: delete it, or move it to a vault branch until Phase 7.
@@ -84,6 +87,9 @@
   - the `docs/security.md` replay section;
   - the README roadmap link.
 - [ ] Record a full green test run (unit + CI-PG) at the committed HEAD.
+  - The unit suite is green locally (2026-11-30): 256 pass, 52 DB-gated skips.
+  - The only error is the untracked orphan vault test.
+  - The PG suites have not been run.
 
 **Dependencies:** none.
 
@@ -177,14 +183,45 @@ This phase connects the product's existing pieces into the core promise, safely 
 | Reconciliation | `server/services/reconciliation.ts` |
 | Agent work structure to copy (not its payment code) | Groq demo flow in `server/services/public-demo-agent.ts` |
 
+**Status:** 🟨 Implemented and unit-tested (2026-11-30, branch `phase2-core-task-loop`). **The PostgreSQL acceptance test is written but not yet run.** This phase is **not complete** until it passes.
+
+**Implemented** (unit-tested; PG scenarios pending):
+- [x] Guarded task creation: `spendingMode` on `POST /tasks` (default `observe`; `guarded` requires `planId`), with a selector in PlanDetail.
+- [x] Lifecycle wired through the existing `transitionTask`. No second state machine.
+  - `POST /tasks/:id/approve`: planned→budgeted
+  - Worker claim: →executing
+  - Agent done: →tracked
+  - Reconcile, worker or route: →reconciled
+  - Revert or error: →failed
+  - Overrun or no headroom: →blocked
+- [x] Guarded tasks in a final state reject new cost-bearing events (row-locked).
+  - *Deviation from plan:* observe-mode events are still accepted. They report spend that already happened outside COSTRA, so rejecting them would make the audit trail inaccurate.
+  - Results are not restricted. Reconcile is refused while a guarded task is budgeted or executing.
+- [x] Deterministic local worker: `server/workers/task-worker.ts`, `scripts/task-worker.ts`, `bun run worker:local`.
+  - It uses a pluggable `AgentRunner`, with `DeterministicAgent` as the implementation.
+  - *Deviation from plan:* claiming uses the lifecycle's conditional `UPDATE` instead of `FOR UPDATE SKIP LOCKED`. One worker wins, so no new claim column or migration was needed.
+- [x] Simulated chain adapter (`server/services/simulated-arc-adapter.ts`).
+  - Outcomes are scripted: verified, reverted, pending, submit-ambiguous.
+  - It refuses staging/production, and its transactions are persisted as `execution_mode='simulated'` (new optional parameter on `executeArcUsdcTransfer`, default `real`).
+- [x] Execution references persisted for the UI: `GET /tasks/:id/executions`, and TaskDetail lists them, so tracking survives a reload.
+- [x] TaskDetail shows lifecycle progress (polling every 3 seconds while running), the approve action and the result.
+
 **Remaining:**
-- [ ] Allow guarded task creation: `spendingMode` input on `POST /tasks` (validated), and a selector in the PlanDetail page.
-- [ ] Wire lifecycle transitions: plan approval / task budget → `budgeted`; worker start → `executing`; completion → `tracked`; reconcile → `reconciled`; failure → `failed`. Use `transitionTask`; do not write a second state machine.
-- [ ] Block observe events, results and reconcile for final-state tasks (extend decision §5.5).
-- [ ] Deterministic local worker (`server/workers/` or `scripts/`): claims `budgeted` tasks with `FOR UPDATE SKIP LOCKED`, runs a scripted "agent" with fixed steps and fixed costs, posts events, requests a controlled payment, writes the result and triggers reconcile.
-- [ ] Simulated chain adapter that implements the adapter interface (submit returns a deterministic hash; verify returns verified or reverted per script). Selected only by explicit configuration, and refused when `COSTRA_ENV` is staging or production.
-- [ ] Persist the execution reference so receipt tracking survives a page reload.
-- [ ] Replace the public demo payment with the guarded path, or disable it (from Phase 0).
+- [ ] **Run `tests/integration/task-loop-postgres.test.ts` against a disposable PostgreSQL**, plus the fixed `phase4-guarded-postgres`. It has 10 scenarios:
+  - happy path with idempotent re-run;
+  - worker discovery;
+  - concurrent claim;
+  - block on recorded overrun;
+  - block on reservation headroom;
+  - settlement overrun;
+  - ambiguous submission (no resubmit);
+  - revert;
+  - pending then resume;
+  - API create/approve.
+
+  This could not run in the 2026-11-30 session (Docker engine down; starting a local PostgreSQL was not permitted). CI runs it automatically when the branch is pushed.
+- [ ] Browser walk-through of plan → guarded task → approve → worker → reconciled result.
+- [ ] ⛔ Replace the public demo payment with the guarded path, or disable it. This is still an owner decision (Phase 0).
 
 **Dependencies:** Phase 0 (commit, demo gate). Phase 1 is complete enough to rely on; its remaining PG scenarios can run in parallel.
 

@@ -28,6 +28,7 @@ export default function PlanDetail() {
   const [actionError, setActionError] = useState<string | null>(null)
   const [approving, setApproving] = useState(false)
   const [creatingTask, setCreatingTask] = useState(false)
+  const [spendingMode, setSpendingMode] = useState<'guarded' | 'observe'>('guarded')
 
   useEffect(() => {
     if (!id) return
@@ -62,6 +63,7 @@ export default function PlanDetail() {
         planId: plan.id,
         budget: plan.maxBudget,
         estimated: plan.estimatedCost ?? '0.000000',
+        spendingMode,
       })
       await navigate(`/tasks/${task.id}`)
     } catch (reason) {
@@ -120,9 +122,23 @@ export default function PlanDetail() {
             </button>
           )}
           {plan.status === 'approved' && (
-            <button type="button" onClick={() => { void createTaskFromPlan() }} disabled={creatingTask} className="px-3 py-2 rounded-[var(--radius-md)] text-[12px] font-semibold text-white disabled:opacity-50" style={{ background: 'var(--accent)' }}>
-              {creatingTask ? 'Creating...' : 'Create Task'}
-            </button>
+            <>
+              <label htmlFor="task-spending-mode" className="flex items-center gap-2 text-[11px] text-[var(--muted)]">
+                Spending mode
+                <select
+                  id="task-spending-mode"
+                  value={spendingMode}
+                  onChange={(event) => setSpendingMode(event.target.value === 'observe' ? 'observe' : 'guarded')}
+                  className="px-2 py-1 rounded-[var(--radius-md)] bg-[var(--surface-strong)] border border-[var(--border)] text-[12px] text-[var(--ink)]"
+                >
+                  <option value="guarded">Guarded (agent runs, COSTRA enforces budget)</option>
+                  <option value="observe">Observe (record external spend only)</option>
+                </select>
+              </label>
+              <button type="button" onClick={() => { void createTaskFromPlan() }} disabled={creatingTask} className="px-3 py-2 rounded-[var(--radius-md)] text-[12px] font-semibold text-white disabled:opacity-50" style={{ background: 'var(--accent)' }}>
+                {creatingTask ? 'Creating...' : 'Create Task'}
+              </button>
+            </>
           )}
         </div>
       </div>

@@ -62,6 +62,14 @@ export class ExecutionRequestRepository {
     return result.rows[0] ? mapExecution(result.rows[0]) : null
   }
 
+  async listForTaskForUser(taskId: string, userId: string): Promise<ExecutionRequestRecord[]> {
+    const result = await this.db.query<ExecutionRequestRow>(
+      `SELECT ${columns} FROM execution_requests WHERE task_id = $1 AND user_id = $2 ORDER BY created_at DESC`,
+      [taskId, userId],
+    )
+    return result.rows.map(mapExecution)
+  }
+
   async findByTxHashForUser(userId: string, txHash: string): Promise<ExecutionRequestRecord | null> {
     const result = await this.db.query<ExecutionRequestRow>(
       `SELECT ${columns} FROM execution_requests WHERE user_id = $1 AND tx_hash = $2 LIMIT 1`, [userId, txHash],
