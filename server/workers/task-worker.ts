@@ -32,7 +32,7 @@ import {
   type ArcExecutionSubmitter,
   type ArcReceiptVerifier,
 } from '../services/arc-execution'
-import { persistReconciliation } from '../services/reconciliation'
+import { calculateActualExecutionCost, persistReconciliation } from '../services/reconciliation'
 import { recordTaskEvent } from '../services/task-events'
 import { transitionTask } from '../services/task-lifecycle'
 import { Money } from '../../src/lib/money'
@@ -242,7 +242,9 @@ async function appendSettledPaymentEvent(
   const events = new ExecutionEventRepository(deps.pool)
   const key = `${paymentKey}:settled`
   if (await events.findByIdempotencyKey(taskId, userId, key)) return
-  const cost = Money.from(transaction.value ?? '0').add(Money.from(transaction.gasUsdc ?? '0')).toString()
+  // Same calculation settlement used for current_spend, so the event and the
+  // task total cannot disagree. gas_usdc is NUMERIC(18,8) in PostgreSQL.
+  const cost = calculateActualExecutionCost(transaction.value ?? '0', transaction.gasUsdc ?? '0')
   try {
     await events.appendForTask(taskId, userId, {
       type: 'SERVICE_PAYMENT', cost, description, provider: 'costra-guarded-execution',
