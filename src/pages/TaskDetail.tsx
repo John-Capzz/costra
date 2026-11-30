@@ -368,9 +368,11 @@ export default function TaskDetail() {
                 { label: 'Actual',    value: formatUsd(reconciliation.actualCost),     highlight: true },
                 {
                   label: 'Variance',
-                  value: `${Money.from(reconciliation.variance ?? '0.000000').compare(Money.zero()) > 0 ? '+' : ''}${formatUsd(reconciliation.variance ?? '0.000000')}`,
+                  // Variance is actual - estimated and is negative whenever a task
+                  // comes in under its estimate, so it must be parsed with allowNegative.
+                  value: `${Money.from(reconciliation.variance ?? '0.000000', { allowNegative: true }).compare(Money.zero()) > 0 ? '+' : ''}${formatUsd(reconciliation.variance ?? '0.000000')}`,
                   highlight: false,
-                  color: Money.from(reconciliation.variance ?? '0.000000').compare(Money.zero()) > 0 ? 'var(--warning)' : 'var(--success)',
+                  color: Money.from(reconciliation.variance ?? '0.000000', { allowNegative: true }).compare(Money.zero()) > 0 ? 'var(--warning)' : 'var(--success)',
                 },
               ].map(({ label, value, highlight, color }) => (
                 <div key={label}>

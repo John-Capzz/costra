@@ -29,7 +29,7 @@
 |---|---|---|---|---|
 | 0 | Truthful baseline & repository hygiene | 🔄 (work committed; demo gate and doc drift remain) | — | No |
 | 1 | Execution safety & settlement foundation | 🟨 (mostly done) | 0 | No |
-| 2 | **Core task loop: lifecycle, guarded tasks, deterministic local agent worker** ← *current* | 🟨 implemented, unit + PostgreSQL-tested (CI); browser walk-through pending | 0, (1) | No |
+| 2 | **Core task loop: lifecycle, guarded tasks, deterministic local agent worker** ← *current* | ✅ complete (unit, CI-PostgreSQL, browser-tested; simulated chain) | 0, (1) | No |
 | 3 | Task progress, results & complete user journey | ⬜ | 2 | No |
 | 4 | Budget enforcement across controlled spending | ⬜ | 2 | No |
 | 5 | Controlled live Arc Testnet validation | ⛔ owner authorization + funded testnet key | 1, 2, 4 | Testnet only |
@@ -183,7 +183,7 @@ This phase connects the product's existing pieces into the core promise, safely 
 | Reconciliation | `server/services/reconciliation.ts` |
 | Agent work structure to copy (not its payment code) | Groq demo flow in `server/services/public-demo-agent.ts` |
 
-**Status:** 🟨 Implemented, unit-tested and **PostgreSQL-tested in CI** (2026-11-30, branch `phase2-core-task-loop`, PR #1, run `46470484421`). It is complete once the browser walk-through is done.
+**Status:** 🟨 Implemented, unit-tested and **PostgreSQL-tested in CI** (2026-11-30, branch `phase2-core-task-loop`, PR #1, run `46470484421`). **Browser-tested on 2026-11-30. Phase 2 is complete** (simulated chain only; no LLM, no live chain).
 
 **Implemented** (unit-tested and CI-PostgreSQL-tested):
 - [x] Guarded task creation: `spendingMode` on `POST /tasks` (default `observe`; `guarded` requires `planId`), with a selector in PlanDetail.
@@ -220,7 +220,19 @@ This phase connects the product's existing pieces into the core promise, safely 
   - API create/approve.
 
   The first CI run (`46469856149`) found a real bug, fixed in `8e08ac3`: `gas_usdc` is `NUMERIC(18,8)`, and the worker's payment event rejected its 8-decimal value. The same run exposed a stale migration-list assertion, also fixed.
-- [ ] Browser walk-through of plan → guarded task → approve → worker → reconciled result.
+- [x] **Browser walk-through passed** (2026-11-30). Environment: disposable local PostgreSQL 17.5 on loopback, API and Vite dev server with no `.env`, headless Microsoft Edge via Playwright, and the real `bun run worker:local -- --once`. The flow, with screenshots at each step:
+  1. Sign in: through the real `POST /auth/login`, because no password UI exists. The agent was created via `POST /agents`, because no agent UI exists.
+  2. Plan: create, generate, approve.
+  3. Task: select **Guarded** (the default), then create the task.
+  4. Approve the budget: the task shows **Queued**.
+  5. The worker runs.
+  6. TaskDetail shows **Reconciled**, with the result, a confirmed `simulated` payment, Planned vs Actual, and a 7-event timeline.
+  
+  The walk-through found a real crash: TaskDetail went blank for any task that came in under its estimate, because the negative reconciliation variance was parsed without `allowNegative`. It is fixed in the commit after `b8bfffd`.
+- [ ] *(Phase 3 polish, found in the walk-through)*
+  - Hide the manual payment form on final-state tasks.
+  - Show no explorer-link icon for simulated transactions.
+  - `formatUsd` truncates instead of rounding (0.014 shows as $0.01, and 4.986 as $4.98).
 - [ ] ⛔ Replace the public demo payment with the guarded path, or disable it. This is still an owner decision (Phase 0).
 
 **Dependencies:** Phase 0 (commit, demo gate). Phase 1 is complete enough to rely on; its remaining PG scenarios can run in parallel.

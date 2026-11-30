@@ -5,7 +5,7 @@
 >
 > **Last reconciled:** 2026-11-30, against branch `phase2-core-task-loop` (all earlier uncommitted work is now committed; see §2.1).
 > **Method:** I read the source, migrations, tests, existing docs and git history. The unit suite was later run with `bun --no-env-file test`. PostgreSQL suites ran in CI on PostgreSQL 16 (PR #1, run `46470484421`: 282 pass, 0 fail, 14 opt-in skips).
-> **Phase 2 update (2026-11-30):** guarded tasks, lifecycle wiring and a deterministic local worker were added (§3.8, §3.13). They are unit-tested and **PostgreSQL-tested in CI** (10 scenarios, run `46470484421`). Not yet browser-tested.
+> **Phase 2 update (2026-11-30):** guarded tasks, lifecycle wiring and a deterministic local worker were added (§3.8, §3.13). They are unit-tested, **PostgreSQL-tested in CI** (10 scenarios, run `46470484421`) and **browser-tested** (2026-11-30, simulated chain).
 >
 > Companion documents: [`COSTRA_PROGRESS.md`](COSTRA_PROGRESS.md) (start here) · [`COSTRA_MASTER_ROADMAP.md`](COSTRA_MASTER_ROADMAP.md) (plan).
 
@@ -394,8 +394,8 @@ Some related pieces exist but are never invoked:
 | Budget policies (per_task, agent) at plan time | B | `phase3-plan-persistence.ts:60-70`, `budget-persistence.ts` | Unit | Policy CRUD API/UI |
 | Budget policies (per_transaction, daily, service) | G (defined, never enforced) | `src/lib/budget-engine.ts` | — | Enforce at spend time |
 | Stateless budget check | A | `POST /budget/check` | Unit | Should read persisted state |
-| Task creation from plan (observe / guarded) | B, C (observe), E | `POST /tasks`; `PlanDetail.tsx` mode selector; `tests/task-loop.test.ts` | Unit + CI-PG (`integration/task-loop-postgres`) | Browser walk-through |
-| Task budget approval | B, C, E | `POST /tasks/:id/approve`; TaskDetail button | CI-PG (API scenario) | Browser walk-through |
+| Task creation from plan (observe / guarded) | B, C (observe), E | `POST /tasks`; `PlanDetail.tsx` mode selector; `tests/task-loop.test.ts` | Unit + CI-PG + browser | — |
+| Task budget approval | B, C, E | `POST /tasks/:id/approve`; TaskDetail button | CI-PG (API scenario) + browser | — |
 | Task lifecycle state machine | B, C (wired via approve/worker/reconcile) | `services/task-lifecycle.ts`, `workers/task-worker.ts`; `tests/step2_5` | Unit + CI-PG (machine and wiring) | Cancel/stop (Phase 3) |
 | Deterministic local agent worker | B, C | `server/workers/task-worker.ts`, `server/agents/*`, `scripts/task-worker.ts`; `tests/task-loop.test.ts` | Unit + CI-PG: 9 worker scenarios pass (happy, idempotent re-run, concurrency, 3 block paths, ambiguous, reverted, pending→resume), simulated chain only | Real LLM agent behind `AgentRunner` |
 | Simulated Arc adapter | B | `server/services/simulated-arc-adapter.ts` | Unit | — |
@@ -512,7 +512,7 @@ Only the verified-success scenario exists. The reverted, overrun→blocked, conc
 ### 7.1 Product gaps
 
 - **The worker's agent is a deterministic simulation.** Approving a guarded task now runs the full loop through the local worker, but no real LLM agent exists for signed-in users, and the worker must be started separately (`bun run worker:local`).
-- **Phase 2 is not browser-tested.** The loop is PostgreSQL-tested in CI with the simulated chain only; nobody has yet walked through it in the browser.
+- **The Phase 2 loop is verified with the simulated chain only:** unit, CI-PostgreSQL and a browser walk-through. Small UI rough edges found in the walk-through are listed under roadmap Phase 2 (Phase 3 polish).
 - **Spending double-counts overruns.** The settlement path's `SPEND_BLOCKED` event carries the overrun as `cost`. Because `/spending` sums event costs, an overrun appears twice there; `current_spend` is correct. The worker's own block events carry no cost. UI-submitted executions write no settled-cost event, so they are missing from `/spending`. (Pre-existing; fix in Phase 11.)
 - **Observe-only spending.** Events never check budget. per_transaction, daily and service policies are never enforced, and no API creates policies.
 - **Estimation is simulated.** Line items come from fixed, hard-coded providers and prices.
